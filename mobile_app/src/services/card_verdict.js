@@ -82,3 +82,90 @@ export const toolVerdict = (readerCard, filled) => {
   const checked = items.filter((x) => x.verdict !== 'UNVERIFIED');
   return { verdict: checked.length ? worst(checked.map((x) => x.verdict)) : 'UNVERIFIED', items };
 };
+
+// ---- Opportunity verdict (step 5: CARD_DESIGN.md 6 + 10.1, RUBRIC.md money rules) ----------
+// Honest posts must never be called bad (the RAG gate), so a field only gives MISLEADING
+// when it is the plain opposite of the promise; softer gaps are PARTIALLY_TRUE / HYPE.
+const FX = { USD: 1, INR: 1 / 85, EUR: 1.08, GBP: 1.27 };
+const toUsd = (v, cur) => v * (FX[cur || 'USD'] || 1);
+const sameUnit = (a, b) => {
+  const u = (x) => String(x || '').toLowerCase().replace(/^audio /, '').replace(/s$/, '').replace(/^hr$/, 'hour');
+  return u(a) === u(b);
+};
+const INDIA_TARGET = /\bindia|indian|₹|rupees?|\blakhs?\b|\brs\.?\s?\d|hindi|tamil|telugu|bengali|marathi/i;
+const SAYS_ANYONE = /anyone|anybody|everyone|worldwide|no matter|any country|all countries|from india|sitting in india/i;
+const SAYS_FREE_JOIN = /free|no fee|zero commission|commission[- ]free|no commission|not (?:a )?single rupee/i;
+
+export const oppItemVerdict = (reader, f, ctx = {}) => {
+  const p = (reader && reader.promises) || {};
+  const out = [];
+  const add = (field, verdict, why) => out.push({ field, verdict, why });
+  let checks = 0;
+  if (f.exists === 'yes') { checks++; add('exists', 'TRUE', 'official site found'); }
+
+  // Pay: code compares the figures (decision 10.1). Only same-unit figures are compared.
+  const claim = p.pay && ctx.parsePay ? ctx.parsePay(p.pay) : null;
+  const real = f.pay && f.pay.min != null ? f.pay : null;
+  if (claim && real && claim.max && sameUnit(claim.unit, real.unit) && (claim.unit || real.unit)) {
+    checks++;
+    const c = toUsd(claim.max, claim.currency || real.currency);
+    const top = toUsd(real.max, real.currency);
+    const ratio = c / top;
+    if (ratio <= 1.05) add('pay', 'TRUE', `post figure is inside the official range (${real.value})`);
+    else if (ratio <= 2) add('pay', 'HYPE', `post says "${p.pay}", official top is ${real.value} (up to 2x above)`);
+    else add('pay', 'MISLEADING', `post says "${p.pay}", official top is ${real.value} (more than 2x above)`);
+  }
+
+  // Paid in: products instead of cash is the opposite; points / gift cards are a catch.
+  const pin = f.pays_in && f.pays_in.value;
+  // An earning post promises money for every platform it lists, even without a per-item pay line.
+  if ((p.pay || p.pays_in || ctx.earning) && pin && pin !== 'not_found') {
+    checks++;
+    if (pin === 'products') add('pays_in', 'MISLEADING', 'pays in products, not money');
+    else if (pin === 'points' || pin === 'gift_cards') add('pays_in', 'PARTIALLY_TRUE', `pays in ${pin.replace('_', ' ')}, not direct cash`);
+    else add('pays_in', 'TRUE', `pays in ${pin}`);
+  }
+
+  // India: the viewer is in India.
+  const india = f.who_can_join && f.who_can_join.india;
+  if (india === 'no') {
+    checks++;
+    if (ctx.targetsIndia || (p.who_can_join && SAYS_ANYONE.test(p.who_can_join))) add('india', 'MISLEADING', 'post targets India / anyone, but India is not eligible');
+    else add('india', 'PARTIALLY_TRUE', 'not open to India (post does not say)');
+  } else if (india === 'limited' && p.who_can_join && SAYS_ANYONE.test(p.who_can_join)) {
+    checks++; add('india', 'PARTIALLY_TRUE', `post says "${p.who_can_join}", but only some projects are open to India`);
+  } else if (india === 'yes' && p.who_can_join) { checks++; add('india', 'TRUE', 'open to India'); }
+
+  // Age (section 6: an age limit not said -> PARTIALLY_TRUE; "no age limit" vs 18+ -> opposite).
+  const minAge = f.min_age && f.min_age.value;
+  const youngPromise = [p.who_can_join, ctx.postText].filter(Boolean).join(' ');
+  if (minAge >= 16) {
+    if (/no age limit|any age|no age (?:bar|restriction)|school students?|under 18|kids|teenagers?/i.test(youngPromise)) { checks++; add('age', 'MISLEADING', `post says there is no age limit / students can join, but the minimum age is ${minAge}`); }
+    else if (p.who_can_join && SAYS_ANYONE.test(p.who_can_join)) { checks++; add('age', 'PARTIALLY_TRUE', `post says "${p.who_can_join}", but the minimum age is ${minAge}`); }
+  }
+
+  const fee = f.cost_to_join && String(f.cost_to_join.value || '');
+  if (/^fee/.test(fee)) {
+    checks++;
+    if (p.cost_to_join && SAYS_FREE_JOIN.test(p.cost_to_join)) add('cost_to_join', 'MISLEADING', `post says "${p.cost_to_join}", but joining costs ${fee}`);
+    else add('cost_to_join', 'PARTIALLY_TRUE', `joining costs ${fee} (post does not say)`);
+  } else if (fee === 'free' && p.cost_to_join) { checks++; add('cost_to_join', 'TRUE', 'free to join'); }
+
+  const open = f.open_now && f.open_now.value;
+  if (open === 'closed') { checks++; add('open_now', 'MISLEADING', 'the program is closed'); }
+  else if (open === 'waitlist') { checks++; add('open_now', 'PARTIALLY_TRUE', 'waitlist only'); }
+  else if (open === 'open' && p.open_now) { checks++; add('open_now', 'TRUE', 'open now'); }
+
+  return { verdict: checks ? worst(out.map((x) => x.verdict)) : 'UNVERIFIED', reasons: out };
+};
+
+// Post verdict = the worst platform (rubric, multi-platform rule of 2026-11-27).
+export const oppVerdict = (readerCard, filled, ctx = {}) => {
+  const c = { ...ctx, targetsIndia: INDIA_TARGET.test(ctx.postText || ''), earning: ['gig', 'gig_list', 'income_claim'].includes(readerCard && readerCard.type) };
+  const items = ((readerCard && readerCard.items) || []).map((r, i) => {
+    const f = ((filled && filled.items) || [])[i] || {};
+    return { name: f.name || r.name, ...oppItemVerdict(r, f, c) };
+  });
+  const checked = items.filter((x) => x.verdict !== 'UNVERIFIED');
+  return { verdict: checked.length ? worst(checked.map((x) => x.verdict)) : 'UNVERIFIED', items };
+};

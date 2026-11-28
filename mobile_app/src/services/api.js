@@ -855,6 +855,9 @@ export const checkCard = (card, postText, hits) => {
       }
     }
     it.promises = p;
+    // An item name the post never uses (the reader turned "Scnibie" into "Transcription
+    // Platform") must not lead to a guessed website.
+    if (typeof it.name === 'string' && !post.norm.includes(normText(it.name))) it.name_unverified = true;
     // The listing title is copied from the post too, or dropped.
     if (it.listing != null && (typeof it.listing !== 'string' || !inPost(it.listing, post))) {
       if (typeof it.listing === 'string' && it.listing && it.listing !== 'null') rejected.push(`${it.name}.listing: ${it.listing}`);

@@ -12,6 +12,7 @@ import { readPage } from './verifiers';
 const NF = 'not_found';
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹€£]+/g, ' ').trim();
 const host = (u) => ((String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '').replace(/^www\./, '');
+const GENERIC_WORDS = new Set(['platform', 'platforms', 'app', 'apps', 'website', 'websites', 'site', 'sites', 'tool', 'tools', 'job', 'jobs', 'work', 'remote', 'online', 'transcription', 'survey', 'surveys', 'ai', 'data', 'training', 'model', 'models', 'earning', 'money', 'side', 'hustle', 'company', 'service', 'portal', 'freelance', 'freelancing', 'voice', 'recording', 'testing', 'tester', 'review', 'reviews', 'the', 'a', 'an', 'and', 'of', 'for']);
 const NOT_OFFICIAL = /reddit|youtube|medium\.com|linkedin|instagram|facebook|twitter|x\.com|quora|glassdoor|indeed|trustpilot|wikipedia|blog/i;
 
 const KIND = {
@@ -56,7 +57,10 @@ const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, exists: NF, red_flags: 'not_checked' };
   for (const f of FIELDS) out[f] = { value: NF };
   let dom = host(item.domain);
-  if (!dom && ctx.search && ctx.searches < 6) {
+  // A generic income claim ("AI model training jobs") is not a platform, and a name the post never
+  // uses is not one either: never guess a site for them (Nov 28: "Transcription Platform" found rev.com).
+  const generic = norm(item.name).split(' ').every((w) => GENERIC_WORDS.has(w));
+  if (!dom && ctx.search && ctx.searches < 6 && ctx.type !== 'income_claim' && !item.name_unverified && !generic) {
     ctx.searches++;
     const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
     const rows = await ctx.search([item.name + ' official site']).catch(() => []);
@@ -161,6 +165,8 @@ const GIFT_ONLY = /\b(?:gift cards?|vouchers?|amazon cards?)\b/i;
 const WORLDWIDE = /\b(?:worldwide|from around the world|anywhere in the world|any country|all countries|globally|across the globe|in over \d+ countries|from \d+\+? countries)\b/i;
 const INDIA_OK = /\bindia\b/i;
 const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
+const MIN_AGE = /(?:at least|minimum age(?: of| is)?|must be(?: at least)?|aged?|over the age of)\s*(1[3-9]|2[01])\b|\b(1[3-9]|2[01])\s*(?:\+|years? (?:of age )?(?:or|and) (?:older|above|over))/i;
+const PRODUCTS = /\b(?:free (?:products?|samples?|full-size products?)|product samples?|keep the products?|receive (?:free )?products?|bzzkits?)\b/i;
 const FREE_JOIN = /\b(?:free to (?:join|sign up|register|apply)|joining is free|free registration|registration is free|sign(?:ing)? up is free|participation is free|membership[^.]{0,30}\bis free|never (?:ask you to |have to |need to )?pay(?: anything)?(?: to join)?|no (?:registration|sign-?up|joining|membership) fees?|it'?s free to)\b/i;
 const FEE_JOIN = /\b(?:registration|joining|sign-?up|membership|onboarding) fee\b[^.]{0,20}?[$₹€£]\s?\d|\bpay\s?[$₹€£]\s?\d[\d,.]*\s?to (?:join|register|start)\b/i;
 
@@ -194,7 +200,9 @@ const codeFields = (r) => {
   }
   const points = firstHit(src, POINTS_EARN);
   const gift = firstHit(src, GIFT_ONLY);
-  if (points) code('pays_in', 'points', points);
+  const products = firstHit(src, PRODUCTS);
+  if (products && !cash) code('pays_in', 'products', products);
+  else if (points) code('pays_in', 'points', points);
   else if (cash && gift) code('pays_in', 'mixed', cash);
   else if (cash) code('pays_in', 'cash', cash);
   else if (gift) code('pays_in', 'gift_cards', gift);
@@ -207,6 +215,9 @@ const codeFields = (r) => {
   else if (world) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
   else if (india && /eligib|join|apply|participa|resident|located|countr|open to|available in/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
 
+  const age = firstHit(src, MIN_AGE);
+  if (age) o.min_age = { value: Number(age.m[1] || age.m[2]), source: age.url, quote: age.quote, basis: 'code' };
+
   const fee = firstHit(src, FEE_JOIN);
   const free = firstHit(src, FREE_JOIN);
   if (fee) code('cost_to_join', 'fee: ' + fee.m[0], fee);
@@ -217,7 +228,7 @@ const SYS = 'You read official platform pages precisely. Output strictly valid J
 
 export const fillOppCard = async (card, { ask, search } = {}) => {
   const items = ((card && card.items) || []).slice(0, 6);
-  const ctx = { search, searches: 0 };
+  const ctx = { search, searches: 0, type: card && card.type };
   const resolved = [];
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
@@ -271,7 +282,7 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
     const qs = [];
     withText.forEach((r, i) => {
       const o = r.out;
-      if (o.open_now.value === 'closed' && o.open_now.basis !== 'code') qs.push([i, 'open_now', `Is ${o.name} accepting new people now?`]);
+      if (['closed', 'waitlist'].includes(o.open_now.value) && o.open_now.basis !== 'code') qs.push([i, 'open_now', `Is ${o.name} accepting new people now?`]);
       if (o.who_can_join.india === 'no' && o.who_can_join.basis !== 'code') qs.push([i, 'india', `Can a person living in India join ${o.name}?`]);
       if (o.pays_in.value !== NF && o.pays_in.value !== 'cash' && o.pays_in.basis !== 'code') qs.push([i, 'pays_in', `Does ${o.name} pay workers in cash (bank, PayPal or similar)?`]);
       if (o.cost_to_join.value === 'fee' && o.cost_to_join.basis !== 'code') qs.push([i, 'cost_to_join', `Is joining ${o.name} free for workers?`]);
