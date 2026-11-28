@@ -151,6 +151,12 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
     else add('cost_to_join', 'PARTIALLY_TRUE', `joining costs ${fee} (post does not say)`);
   } else if (fee === 'free' && p.cost_to_join) { checks++; add('cost_to_join', 'TRUE', 'free to join'); }
 
+  // A blocking requirement the post itself never mentions (speech, caption or screen) -> PARTIALLY_TRUE.
+  for (const r of f.requirements || []) {
+    const re = ctx.reqCats && ctx.reqCats[r.category];
+    if (re && !re.test(ctx.postText || '')) { checks++; add('requirements', 'PARTIALLY_TRUE', `needs ${r.what} (${r.category}; post does not say)`); }
+  }
+
   const open = f.open_now && f.open_now.value;
   if (open === 'closed') { checks++; add('open_now', 'MISLEADING', 'the program is closed'); }
   else if (open === 'waitlist') { checks++; add('open_now', 'PARTIALLY_TRUE', 'waitlist only'); }

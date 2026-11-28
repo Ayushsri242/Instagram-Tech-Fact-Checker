@@ -12,6 +12,17 @@ import { readPage } from './verifiers';
 const NF = 'not_found';
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹€£]+/g, ' ').trim();
 const host = (u) => ((String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '').replace(/^www\./, '');
+const editDistance = (a, b) => {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 2) return 9;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+};
 const GENERIC_WORDS = new Set(['platform', 'platforms', 'app', 'apps', 'website', 'websites', 'site', 'sites', 'tool', 'tools', 'job', 'jobs', 'work', 'remote', 'online', 'transcription', 'survey', 'surveys', 'ai', 'data', 'training', 'model', 'models', 'earning', 'money', 'side', 'hustle', 'company', 'service', 'portal', 'freelance', 'freelancing', 'voice', 'recording', 'testing', 'tester', 'review', 'reviews', 'the', 'a', 'an', 'and', 'of', 'for']);
 const NOT_OFFICIAL = /reddit|youtube|medium\.com|linkedin|instagram|facebook|twitter|x\.com|quora|glassdoor|indeed|trustpilot|wikipedia|blog/i;
 
@@ -57,6 +68,13 @@ const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, exists: NF, red_flags: 'not_checked' };
   for (const f of FIELDS) out[f] = { value: NF };
   let dom = host(item.domain);
+  // A domain the reader made up from the name ("scnibie.com") that does not load is dropped,
+  // so the name search below runs instead.
+  if (dom) {
+    const probe = await readPage('https://' + dom, 6000);
+    if (!probe || /Target URL returned error \d+/i.test(probe)) dom = '';
+    else ctx.home = { dom, text: probe };
+  }
   // A generic income claim ("AI model training jobs") is not a platform, and a name the post never
   // uses is not one either: never guess a site for them (Nov 28: "Transcription Platform" found rev.com).
   const generic = norm(item.name).split(' ').every((w) => GENERIC_WORDS.has(w));
@@ -68,11 +86,27 @@ const resolveItem = async (item, ctx) => {
       const hay = norm((r.title || '') + ' ' + (r.url || ''));
       return words.length && words.every((w) => hay.includes(w)) && !NOT_OFFICIAL.test(r.url || '');
     });
-    if (hit) dom = host(hit.url);
+    const k =norm(item.name).replace(/ /g, '');
+    // An OCR-misspelt name ("Scnibie") still finds its site: the CLOSEST domain among the result
+    // hosts and the domains inside review URLs (trustpilot.com/review/scribie.com), at most 1 letter
+    // off for names up to 7 letters, 2 for longer ones (Nov 28: snibe.com is 2 off and a different company).
+    if (!hit && k.length >= 5) {
+      // Review pages name the real domain in their address; one more fixed search for them.
+      const reviews = ctx.searches < 6 ? (ctx.searches++, await ctx.search([item.name + ' reviews trustpilot']).catch(() => [])) : [];
+      const cands = [];
+      for (const r of [...(rows || []), ...(reviews || [])]) {
+        const u = String(r.url || '').toLowerCase();
+        if (!NOT_OFFICIAL.test(u)) cands.push(host(u));
+        for (const m of u.matchAll(/\/([a-z0-9-]+\.(?:com|ai|io|co|net|org|in|app))(?=[/?#]|$)/g)) cands.push(m[1]);
+      }
+      const scored = [...new Set(cands)].map((d) => ({ d, e: editDistance(d.split('.')[0], k) })).sort((a, b) => a.e - b.e);
+      const limit = k.length <= 7 ? 1 : 2;
+      if (scored.length && scored[0].e <= limit && !(scored[1] && scored[1].e === scored[0].e && scored[1].d.split('.')[0] !== scored[0].d.split('.')[0])) dom = scored[0].d;
+    } else if (hit) dom = host(hit.url);
   }
   const sources = [];
   if (dom && dom.includes('.')) {
-    const home = await readPage('https://' + dom, 6000);
+    const home = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
     if (home && !/Target URL returned error \d+/i.test(home)) {
       out.official_link = 'https://' + dom + '/';
       out.exists = 'yes';
@@ -167,6 +201,15 @@ const INDIA_OK = /\bindia\b/i;
 const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
 const MIN_AGE = /(?:at least|minimum age(?: of| is)?|must be(?: at least)?|aged?|over the age of)\s*(1[3-9]|2[01])\b|\b(1[3-9]|2[01])\s*(?:\+|years? (?:of age )?(?:or|and) (?:older|above|over))/i;
 const PRODUCTS = /\b(?:free (?:products?|samples?|full-size products?)|product samples?|keep the products?|receive (?:free )?products?|bzzkits?)\b/i;
+// Blocking requirements (labels: a catch the post leaves out that stops a normal viewer).
+// Unpaid qualification tests are normal for this work and are not listed.
+export const REQ_CATS = {
+  device: /\biphone\s?\d{1,2}\b|\bhead[- ]?mount|\bchest[- ]?mount|\bgopro\b|\bmust (?:own|have) (?:an? )?(?:\w+ ){0,3}(?:phone|smartphone|device|camera|laptop|computer|microphone|headset)\b/i,
+  hours: /\b\d{1,2}\+?\s*(?:-\s*\d{1,2}\s*)?(?:hours?|hrs?)\s*(?:per|a|\/|each)\s*week\b|\bfull[- ]time\b|\bnight shifts?\b/i,
+  timezone: /\b(?:pst|pdt|est|edt|cst|us time ?zones?|(?:time ?zone|working hours?) overlap|overlap with (?:the )?(?:us|pst|est))\b/i,
+  experience: /\b(?:at least|minimum(?: of)?|requires?|required|must have|need)\s+\d{1,2}\+?\s*years? (?:of )?(?:professional |relevant |work |industry )?experience\b|\b(?:bachelor'?s|master'?s|phd|degree) (?:is )?required\b|\brequires? an? (?:bachelor|master|degree)/i,
+  restriction: /\bonly (?:pre-?existing|existing|previously sent)\b|\b(?:sent|recorded|created) before (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d/i,
+};
 const FREE_JOIN = /\b(?:free to (?:join|sign up|register|apply)|joining is free|free registration|registration is free|sign(?:ing)? up is free|participation is free|membership[^.]{0,30}\bis free|never (?:ask you to |have to |need to )?pay(?: anything)?(?: to join)?|no (?:registration|sign-?up|joining|membership) fees?|it'?s free to)\b/i;
 const FEE_JOIN = /\b(?:registration|joining|sign-?up|membership|onboarding) fee\b[^.]{0,20}?[$₹€£]\s?\d|\bpay\s?[$₹€£]\s?\d[\d,.]*\s?to (?:join|register|start)\b/i;
 
@@ -214,6 +257,14 @@ const codeFields = (r) => {
   if (no) code('who_can_join', keepValue || no.quote.slice(0, 80), no, { india: 'no' });
   else if (world) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
   else if (india && /eligib|join|apply|participa|resident|located|countr|open to|available in/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
+
+  // Requirements from the listing page when there is one (it describes THIS job), else worker pages.
+  const reqSrc = src.some((x) => x.listing) ? src.filter((x) => x.listing) : src;
+  o.requirements = [];
+  for (const [cat, re] of Object.entries(REQ_CATS)) {
+    const h = firstHit(reqSrc, re);
+    if (h) o.requirements.push({ category: cat, what: h.m[0], source: h.url, quote: h.quote, basis: 'code' });
+  }
 
   const age = firstHit(src, MIN_AGE);
   if (age) o.min_age = { value: Number(age.m[1] || age.m[2]), source: age.url, quote: age.quote, basis: 'code' };
