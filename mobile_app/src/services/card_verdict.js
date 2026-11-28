@@ -45,7 +45,9 @@ export const toolItemVerdict = (reader, f) => {
     checks++;
     if (OSI_ID.test(lic)) add('license', 'TRUE', `open source (${lic})`);
     else if (lic === 'source_available') add('license', 'PARTIALLY_TRUE', 'source-available, not OSI open source (use limits)');
-    else if (lic === 'none') add('license', 'MISLEADING', 'post says open source, but the repo has no license file');
+    // Public code without a license file: the reuse terms are not stated. Labels call this a catch,
+    // not the opposite of open source (Nov 28 unseen reels: MoCha, Moss LoRA).
+    else if (lic === 'none') add('license', 'PARTIALLY_TRUE', 'code is public but has no license file (reuse terms not stated)');
   }
 
   const heavy = f.needs && f.needs.heavy;
