@@ -10,6 +10,7 @@
 import { readPage } from './verifiers';
 
 const NF = 'not_found';
+const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹€£]+/g, ' ').trim();
 const host = (u) => ((String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '').replace(/^www\./, '');
 const editDistance = (a, b) => {
@@ -23,7 +24,7 @@ const editDistance = (a, b) => {
   }
   return prev[n];
 };
-const GENERIC_WORDS = new Set(['platform', 'platforms', 'app', 'apps', 'website', 'websites', 'site', 'sites', 'tool', 'tools', 'job', 'jobs', 'work', 'remote', 'online', 'transcription', 'survey', 'surveys', 'ai', 'data', 'training', 'model', 'models', 'earning', 'money', 'side', 'hustle', 'company', 'service', 'portal', 'freelance', 'freelancing', 'voice', 'recording', 'testing', 'tester', 'review', 'reviews', 'the', 'a', 'an', 'and', 'of', 'for']);
+const GENERIC_WORDS = new Set(['professionals', 'professional', 'experts', 'expert', 'engineers', 'engineer', 'consumers', 'leaders', 'evaluators', 'specialists', 'analysts', 'writers', 'testers', 'interview', 'interviews', 'paid', 'projects', 'project', 'smb', 'hr', 'us', 'phds', 'masters', 'master', 'chemistry', 'fashion', 'luxury', 'policy', 'finance', 'investment', 'platform', 'platforms', 'app', 'apps', 'website', 'websites', 'site', 'sites', 'tool', 'tools', 'job', 'jobs', 'work', 'remote', 'online', 'transcription', 'survey', 'surveys', 'ai', 'data', 'training', 'model', 'models', 'earning', 'money', 'side', 'hustle', 'company', 'service', 'portal', 'freelance', 'freelancing', 'voice', 'recording', 'testing', 'tester', 'review', 'reviews', 'the', 'a', 'an', 'and', 'of', 'for']);
 const NOT_OFFICIAL = /reddit|youtube|medium\.com|linkedin|instagram|facebook|twitter|x\.com|quora|glassdoor|indeed|trustpilot|wikipedia|blog/i;
 
 const KIND = {
@@ -36,6 +37,11 @@ const KIND = {
   deadline: /\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i,
 };
 const FIELDS = Object.keys(KIND);
+const COUNTRY_WORDS = /india|worldwide|global|any country|all countries|anywhere|countr|international|united states|\bus\b|\buk\b|canada|resident|located|work authori[sz]ation/i;
+// User content (forums, community threads) is a review, never an official fact (Zazzle forum post).
+const USER_PAGE = /community\.|forum|\/t\/|\/discuss|\/questions?\/|reddit\.com|quora\.com/i;
+// A searched site for an earning platform must talk about earning ("Reps App" found a different app).
+const EARN_WORDS = /earn|get paid|paid|payout|rewards?|cash|money|income|creators?|gigs?|tasks?/i;
 // What clients or customers pay the platform is not worker pay (Scribie, OpenTrain's contract fee).
 const CLIENT_SIDE = /client|customer|for business|businesses|enterprise|hire (?:an?|top|our)|hiring cost|pricing|price per|contract initiation|you will pay|per seat|subscription|plans? start|talent fee|platform fee|median \$/i;
 
@@ -50,9 +56,11 @@ export const parsePay = (quote) => {
     const mult = m[2] || m[4] || '';
     return /lakh/i.test(mult) ? v * 100000 : /k/i.test(mult) ? v * 1000 : v;
   }).filter((v) => v > 0 && v < 10000000);
+  const adverb = (q.match(/\b(hourly|weekly|monthly|daily|yearly|annual)\b/i) || [])[1];
   const unit = (q.match(/(?:per|\/|an?|each)\s*(?:[a-z]+\s)?(hour|hr|task|study|session|survey|test|review|minute|min|day|week|month|year|project|submission|participant|audio hour)/i) || [])[1] || null;
   if (!nums.length) return null;
-  return { min: Math.min(...nums), max: Math.max(...nums), currency: cur, unit: unit && unit.replace(/^hr$/i, 'hour').replace(/^min$/i, 'minute').toLowerCase() };
+  const fromAdverb = adverb && { hourly: 'hour', weekly: 'week', monthly: 'month', daily: 'day', yearly: 'year', annual: 'year' }[adverb.toLowerCase()];
+  return { min: Math.min(...nums), max: Math.max(...nums), currency: cur, unit: unit ? unit.replace(/^hr$/i, 'hour').replace(/^min$/i, 'minute').toLowerCase() : fromAdverb || null };
 };
 
 const passagesFor = (text, k = 4) => {
@@ -78,7 +86,7 @@ const resolveItem = async (item, ctx) => {
   // A generic income claim ("AI model training jobs") is not a platform, and a name the post never
   // uses is not one either: never guess a site for them (Nov 28: "Transcription Platform" found rev.com).
   const generic = norm(item.name).split(' ').every((w) => GENERIC_WORDS.has(w));
-  if (!dom && ctx.search && ctx.searches < 6 && ctx.type !== 'income_claim' && !item.name_unverified && !generic) {
+  if (!dom && ctx.search && ctx.searches < ctx.maxSearches && ctx.type !== 'income_claim' && !item.name_unverified && !generic) {
     ctx.searches++;
     const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
     const rows = await ctx.search([item.name + ' official site']).catch(() => []);
@@ -92,7 +100,7 @@ const resolveItem = async (item, ctx) => {
     // off for names up to 7 letters, 2 for longer ones (Nov 28: snibe.com is 2 off and a different company).
     if (!hit && k.length >= 5) {
       // Review pages name the real domain in their address; one more fixed search for them.
-      const reviews = ctx.searches < 6 ? (ctx.searches++, await ctx.search([item.name + ' reviews trustpilot']).catch(() => [])) : [];
+      const reviews = ctx.searches < ctx.maxSearches ? (ctx.searches++, await ctx.search([item.name + ' reviews trustpilot']).catch(() => [])) : [];
       const cands = [];
       for (const r of [...(rows || []), ...(reviews || [])]) {
         const u = String(r.url || '').toLowerCase();
@@ -105,6 +113,11 @@ const resolveItem = async (item, ctx) => {
     } else if (hit) dom = host(hit.url);
   }
   const sources = [];
+  const searched = dom && dom !== host(item.domain);
+  if (dom && dom.includes('.')) {
+    const home = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
+    if (searched && home && !EARN_WORDS.test(home) && EARNING_TYPES.has(ctx.type)) dom = '';
+  }
   if (dom && dom.includes('.')) {
     const home = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
     if (home && !/Target URL returned error \d+/i.test(home)) {
@@ -114,7 +127,7 @@ const resolveItem = async (item, ctx) => {
     }
     // The post's specific listing first: its own page decides pay, open_now and who can join
     // (Nov 28: DataForce's generic search returned another project's $468 pay).
-    if (item.listing && ctx.search && ctx.searches < 12) {
+    if (item.listing && ctx.search && ctx.searches < ctx.maxSearches) {
       ctx.searches++;
       const rows = await ctx.search([item.listing + ' ||exa:domains=' + dom]).catch(() => []);
       const words = norm(item.listing).split(' ').filter((w) => w.length >= 4);
@@ -130,7 +143,7 @@ const resolveItem = async (item, ctx) => {
     // Two fixed searches on the platform's own domain (same words every run, so the cache hits;
     // the first is the old money flow's official query).
     for (const q of [' official pay rate jobs apply', ' FAQ who can join countries payment methods minimum withdrawal']) {
-      if (!ctx.search || ctx.searches >= 12) break;
+      if (!ctx.search || ctx.searches >= ctx.maxSearches) break;
       ctx.searches++;
       const rows = await ctx.search([item.name + q + ' ||exa:domains=' + dom]).catch(() => []);
       const own = (rows || []).filter((x) => host(x.url).endsWith(dom.split('.').slice(-2).join('.')) && !sources.some((s) => s.url === x.url));
@@ -147,6 +160,14 @@ const resolveItem = async (item, ctx) => {
     for (let k = sources.length - 1; k >= 0; k--) {
       if (!sources[k].listing && sources[k].url.startsWith(prefix) && sources[k].url !== out.listing_page) sources.splice(k, 1);
     }
+  }
+  // Pages from an older year than the newest one found (a 2024 program page next to the 2026 one)
+  // and user content pages are not sources of facts.
+  const yearOf = (u) => Math.max(0, ...((String(u).match(/(?:^|[^\d])(20[12]\d)(?=[^\d]|$)/g) || []).map((y) => Number(y.replace(/\D/g, '')))));
+  const newest = Math.max(0, ...sources.map((x) => yearOf(x.url)));
+  for (let k = sources.length - 1; k >= 0; k--) {
+    const y = yearOf(sources[k].url);
+    if ((y && newest && y < newest) || USER_PAGE.test(sources[k].url)) sources.splice(k, 1);
   }
   out.sources_read = sources.map((x) => x.url + ' (' + x.text.length + ')');
   return { out, sources, listing: item.listing || null };
@@ -196,11 +217,12 @@ const CASH_METHODS = /\b(?:paypal|payoneer|bank transfers?|bank accounts?|wire t
 const MIN_PAYOUT = /minimum (?:payout|withdrawal|cash ?out|balance|amount|threshold)[^.]{0,40}?(?:[$₹€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:usd|inr|dollars?|euros?))|(?:[$₹€£]\s?\d[\d,.]*)\s?minimum/i;
 const POINTS_EARN = /\b(?:earn|collect|get|receive|award(?:ed)?)\b[^.]{0,40}\b(?:points|coins)\b|\b(?:points|coins)\b[^.]{0,30}\b(?:per|for each|for every)\b/i;
 const GIFT_ONLY = /\b(?:gift cards?|vouchers?|amazon cards?)\b/i;
+const GIFT_PAYOUT = /\b(?:redeem|withdraw|cash ?out|pay(?:s|out)?|rewards?|earn)\b[^.]{0,60}\b(?:gift cards?|vouchers?|amazon cards?)\b|\b(?:gift cards?|vouchers?)\b[^.]{0,40}\b(?:redeem|withdraw|cash ?out|payout|instead of cash)\b/i;
 const WORLDWIDE = /\b(?:worldwide|from around the world|anywhere in the world|any country|all countries|globally|across the globe|in over \d+ countries|from \d+\+? countries)\b/i;
 const INDIA_OK = /\bindia\b/i;
 const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
 const MIN_AGE = /(?:at least|minimum age(?: of| is)?|must be(?: at least)?|aged?|over the age of)\s*(1[3-9]|2[01])\b|\b(1[3-9]|2[01])\s*(?:\+|years? (?:of age )?(?:or|and) (?:older|above|over))/i;
-const PRODUCTS = /\b(?:free (?:products?|samples?|full-size products?)|product samples?|keep the products?|receive (?:free )?products?|bzzkits?)\b/i;
+const PRODUCTS = /\b(?:free (?:full-size )?product samples?|product samples?|bzzkits?|free samples? (?:of|from) (?:brands?|products?)|keep the products? (?:you|to) (?:test|try|review))\b/i;
 // Blocking requirements (labels: a catch the post leaves out that stops a normal viewer).
 // Unpaid qualification tests are normal for this work and are not listed.
 export const REQ_CATS = {
@@ -242,7 +264,8 @@ const codeFields = (r) => {
     code('payout', methods.join(', ') + (min ? '; minimum: ' + min.m[0].slice(-30) : ''), cash);
   }
   const points = firstHit(src, POINTS_EARN);
-  const gift = firstHit(src, GIFT_ONLY);
+  // Gift cards count only next to payout words (redeem, withdraw, cash out), not anywhere on a page.
+  const gift = firstHit(src, GIFT_PAYOUT);
   const products = firstHit(src, PRODUCTS);
   if (products && !cash) code('pays_in', 'products', products);
   else if (points) code('pays_in', 'points', points);
@@ -278,13 +301,18 @@ const codeFields = (r) => {
 const SYS = 'You read official platform pages precisely. Output strictly valid JSON.';
 
 export const fillOppCard = async (card, { ask, search } = {}) => {
-  const items = ((card && card.items) || []).slice(0, 6);
-  const ctx = { search, searches: 0, type: card && card.type };
+  const items = (card && card.items) || [];
+  // About 4 searches per item (site, listing, 2 official pages); no fixed cap on the list.
+  const ctx = { search, searches: 0, type: card && card.type, maxSearches: Math.max(12, items.length * 4) };
   const resolved = [];
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
   const withText = resolved.filter((r) => r.sources.length);
   if (withText.length && ask) {
+    // Every item is checked: big lists go in batches of 6 items per call (the model and the
+    // per-minute limits wait as needed).
+    for (let c = 0; c < withText.length; c += 6) {
+    const part = withText.slice(c, c + 6);
     const prompt = [
       'For each earning platform below, read ONLY the passages given for it (from its own site) and fill these fields. The reader is in INDIA and wants to WORK or take part (worker, freelancer, tester, participant).',
       'Every field is about WORKERS, never about clients or companies that hire: skip client prices, hiring fees, plans and "pricing".',
@@ -298,7 +326,7 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
       'deadline: a date, or "not_found".',
       'Every field needs "quote": exact words copied from that item\'s passages. No quote, no answer: {"value":"not_found"}.',
       '',
-      pack(withText),
+      pack(part),
       '',
       'Respond ONLY with JSON: {"items":[{"n":1,"open_now":{"value":"open","quote":"..."},"pay":{"value":"$15 - $40 per hour","quote":"..."},"pays_in":{"value":"cash","quote":"..."},"who_can_join":{"value":"worldwide, 18+","india":"yes","quote":"..."},"cost_to_join":{"value":"free","quote":"..."},"payout":{"value":"PayPal, $10 minimum","quote":"..."},"deadline":{"value":"not_found"}}]}',
     ].join('\n');
@@ -306,7 +334,7 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
       const ans = await ask([{ role: 'system', content: SYS }, { role: 'user', content: prompt }], (d) => d && Array.isArray(d.items));
       stats.calls++;
       for (const a of ans.items || []) {
-        const r = withText[Number(a.n) - 1];
+        const r = part[Number(a.n) - 1];
         if (!r) continue;
         for (const f of FIELDS) {
           const v = a[f] || {};
@@ -314,17 +342,21 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
           const src = quoteSource(r, v.quote, KIND[f]);
           if (!src) continue;
           const field = { value: String(v.value), source: src, quote: v.quote };
-          if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) ? v.india : NF;
+          // India needs a quote about countries; "Applications are rolling" is not one (Anthropic Fellows).
+          if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) && COUNTRY_WORDS.test(String(v.quote)) ? v.india : NF;
           if ((f === 'pay' || f === 'cost_to_join') && CLIENT_SIDE.test(String(v.quote))) continue;
           if (f === 'pay') {
             const p = parsePay(v.quote);
             if (!p) continue; // a pay answer whose quote has no figure is not a pay answer
+            // An annual salary on a gig platform is a job AT the company (Whop careers), not gig pay.
+            if (['gig', 'gig_list'].includes(ctx.type) && p.max >= 20000 && (!p.unit || p.unit === 'year')) continue;
             Object.assign(field, p);
           }
           r.out[f] = field;
         }
       }
     } catch (e) { stats.error = e.message; }
+    }
 
     // Code's own readings win over the model's for the fields code can read.
     withText.forEach(codeFields);
@@ -340,7 +372,7 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
     });
     if (qs.length) {
       const prompt2 = ['Answer each question ONLY from the passages. Answer "yes", "no" or "unclear", with an exact quote.', '',
-        pack(withText), '', qs.map((q, k) => `q${k + 1}: ${q[2]}`).join('\n'), '',
+        pack([...new Set(qs.map((q) => q[0]))].map((i) => withText[i])), '', qs.map((q, k) => `q${k + 1}: ${q[2]}`).join('\n'), '',
         'Respond ONLY with JSON: {"answers":[{"id":"q1","answer":"no","quote":"exact words"}]}'].join('\n');
       let by = {};
       try {

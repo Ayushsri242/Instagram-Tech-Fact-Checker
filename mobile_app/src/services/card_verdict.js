@@ -160,7 +160,8 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   }
 
   const open = f.open_now && f.open_now.value;
-  if (open === 'closed') { checks++; add('open_now', 'MISLEADING', 'the program is closed'); }
+  // Closed is the opposite for a post about THIS opportunity; in a list it is one platform off (rubric).
+  if (open === 'closed') { checks++; add('open_now', ctx.isList ? 'PARTIALLY_TRUE' : 'MISLEADING', ctx.isList ? 'not accepting applications right now' : 'the program is closed'); }
   else if (open === 'waitlist') { checks++; add('open_now', 'PARTIALLY_TRUE', 'waitlist only'); }
   else if (open === 'open' && p.open_now) { checks++; add('open_now', 'TRUE', 'open now'); }
 
@@ -169,7 +170,7 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
 
 // Post verdict = the worst platform (rubric, multi-platform rule of 2026-11-27).
 export const oppVerdict = (readerCard, filled, ctx = {}) => {
-  const c = { ...ctx, targetsIndia: INDIA_TARGET.test(ctx.postText || ''), earning: ['gig', 'gig_list', 'income_claim'].includes(readerCard && readerCard.type) };
+  const c = { ...ctx, targetsIndia: INDIA_TARGET.test(ctx.postText || ''), earning: ['gig', 'gig_list', 'income_claim'].includes(readerCard && readerCard.type), isList: ((readerCard && readerCard.items) || []).length > 1 };
   const items = ((readerCard && readerCard.items) || []).map((r, i) => {
     const f = ((filled && filled.items) || [])[i] || {};
     return { name: f.name || r.name, ...oppItemVerdict(r, f, c) };

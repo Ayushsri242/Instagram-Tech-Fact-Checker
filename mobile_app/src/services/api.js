@@ -821,6 +821,52 @@ export const cardHits = (text) => {
   return hits.slice(0, 40);
 };
 
+// Sites the post names (Nov 28: "Watching Ads | mypoints.com | inboxdollar.com | 600 a day" - the
+// reader kept the headings and dropped the sites). Each site keeps the slide text around it, so its
+// promises come from ITS slide. Platform hosts, watermarks on most slides and the creator's own
+// handle are not claims and are never checked.
+const NOT_A_CLAIM_HOST = /^(?:github\.com|github\.io|huggingface\.co|hf\.co|gitlab\.com|youtube\.com|youtu\.be|instagram\.com|google\.com|linktr\.ee|bit\.ly|x\.com|twitter\.com|t\.me|wa\.me|facebook\.com|linkedin\.com|gmail\.com|medium\.com|discord\.gg|tiktok\.com|threads\.net|beacons\.ai|bio\.link)$/i;
+const SITE_RE = /\b((?:[a-z0-9-]+\.)+(?:com|ai|io|co|net|org|in|app|me|so|gg|xyz|dev|tech|site|online|club|pro))\b/gi;
+const siteHost = (u) => ((String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '').toLowerCase().replace(/^www\./, '');
+// The creator's own names: the account that opens the caption ("> bestapps.ai Comment ..."), every
+// @handle, and the word after "follow" (Nov 28: bestapps.ai, nishantchahar.ai, krisd.ai became items).
+const creatorKeys = (transcript, author) => {
+  const t = String(transcript || '');
+  const keys = new Set([flatKey(author).replace(/^@/, '')]);
+  const lead = t.match(/^\s*>\s*@?\s*([\w.]+)/);
+  if (lead) keys.add(flatKey(lead[1]));
+  for (const m of t.matchAll(/@\s?([\w.]{3,})/g)) keys.add(flatKey(m[1]));
+  for (const m of t.matchAll(/\bfollow\s+@?\s?([\w.]{3,})/gi)) keys.add(flatKey(m[1]));
+  keys.delete('');
+  return [...keys].filter((k) => k.length >= 4);
+};
+// GitHub as OCR misreads it ("qithub.com"), API / docs hosts and trending-repo watermarks.
+const NOT_A_CLAIM_LABEL = /^(?:[gq][il1][tl][hn][uv][bdo]|api|docs?|developer|status|trend\w*|gittrend\w*|thegittrend\w*|\w*trending\w*)$/i;
+export const postSites = (transcript, ocrText, author = '') => {
+  const lines = String(ocrText || '').split(/\n+/).filter((l) => l.trim());
+  const blocks = [...lines, ...String(transcript || '').split(/(?<=[.!?])\s+/)];
+  const creators = creatorKeys(transcript, author);
+  const handle = flatKey(author).replace(/^@/, '');
+  const counts = {};
+  for (const l of lines) for (const d of new Set((l.match(SITE_RE) || []).map((x) => x.toLowerCase().replace(/^www\./, '')))) counts[d] = (counts[d] || 0) + 1;
+  const out = [];
+  const seen = new Set();
+  for (const b of blocks) {
+    for (const m of String(b).matchAll(SITE_RE)) {
+      const d = m[1].toLowerCase().replace(/^www\./, '');
+      const label = d.split('.')[0];
+      if (seen.has(d) || NOT_A_CLAIM_HOST.test(d) || label.length < 3) continue;
+      if (d.split('.').some((part) => NOT_A_CLAIM_LABEL.test(part))) continue;
+      if (creators.some((k) => flatKey(d) === k || flatKey(label) === k || k.startsWith(flatKey(d)))) continue;
+      if (lines.length >= 3 && (counts[d] || 0) >= Math.ceil(lines.length * 0.5)) continue; // watermark
+      if (handle && handle.length >= 4 && (flatKey(d).includes(handle) || handle.includes(flatKey(label)))) continue;
+      seen.add(d);
+      out.push({ site: d, context: String(b).replace(/\s+/g, ' ').trim().slice(0, 200) });
+    }
+  }
+  return out.slice(0, 30);
+};
+
 // A slot value counts as copied when its figures are all in the post and most of its words are.
 const postIndex = (postText) => {
   const norm = normText(postText);
@@ -838,9 +884,23 @@ export const inPost = (value, post) => {
 
 // Drops slot values not found in the post; returns the hits no slot holds.
 const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
-export const checkCard = (card, postText, hits) => {
+export const checkCard = (card, postText, hits, sites = []) => {
   const post = postIndex(postText);
   const rejected = [];
+  // Repeated items ("Remote Gig Platform" x5) are merged into one.
+  if (card && Array.isArray(card.items)) {
+    const merged = [];
+    for (const it of card.items) {
+      const k = flatKey(it && it.name);
+      const same = k && merged.find((m) => flatKey(m.name) === k);
+      if (same) same.promises = { ...(it.promises || {}), ...(same.promises || {}) };
+      else if (it) merged.push(it);
+    }
+    card.items = merged;
+  }
+  // A promise of an item with a named site must come from that site's slide: a figure found only
+  // on another site's slide belongs to that other item (rule: link each site to its own claim).
+  const ctxIdx = sites.map((x) => ({ site: x.site, idx: postIndex(x.context) }));
   for (const it of (card && Array.isArray(card.items) ? card.items : [])) {
     const p = it.promises && typeof it.promises === 'object' ? it.promises : {};
     // An earning card has no price: "zero commission" / "free" is the cost of joining.
@@ -848,7 +908,13 @@ export const checkCard = (card, postText, hits) => {
       p.cost_to_join = typeof p.cost_to_join === 'string' ? p.cost_to_join + '; ' + p.cost : p.cost;
       delete p.cost;
     }
+    const mine = ctxIdx.find((x) => siteHost(it.domain || '') === x.site || (flatKey(it.name).length >= 4 && flatKey(x.site.split('.')[0]).includes(flatKey(it.name))));
     for (const [slot, val] of Object.entries(p)) {
+      if (mine && typeof val === 'string' && !inPost(val, mine.idx) && ctxIdx.some((o) => o !== mine && inPost(val, o.idx))) {
+        rejected.push(`${it.name}.${slot}: ${val} (belongs to another site's slide)`);
+        delete p[slot];
+        continue;
+      }
       if (typeof val !== 'string' || !inPost(val, post)) {
         rejected.push(`${it.name}.${slot}: ${typeof val === 'string' ? val : JSON.stringify(val)}`);
         delete p[slot];
@@ -882,8 +948,11 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
   // Text repeated on every slide (handle, header, footer) is kept once - free
   // shrinking before any splitting is considered.
   const cleanOcr = dropRepeatedText(ocrText);
+  const earningText = MONEY_HINT.test(transcript + ' ' + cleanOcr) || PAY_RATE.test(transcript + ' ' + cleanOcr);
   const buildPrompt = (ocrPart, part) => {
   const hits = cardHits((part.index === 0 ? transcript : '') + '\n' + ocrPart);
+  // "Every named site is an item" is for earning posts; tech posts name their tool already.
+  const sites = earningText ? postSites(part.index === 0 ? transcript : '', ocrPart) : [];
   return [
     'Analyze this content from a tech video/Instagram reel/carousel post.',
     'You are given both the Audio Transcript (or post caption) and all On-Screen Text detected from the video frames/slides.',
@@ -910,7 +979,7 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     '10. For each tool give "role": "subject" if a claim is ABOUT it (its offer, price, pay, release, feature, job), "mention" if it is only named in passing ("works with Codex", "better than ChatGPT", "paid via PayPal"). And "check": what exactly must be verified about it, in under 8 words, keeping figures ("1 million free tokens offer", "pays $40 per hour", "new open-source release", "hiring interns", "runs without a GPU"). Fame does not matter: a famous tool is a subject when the claim is about it.',
     '11. "card" - the post\'s promises sorted into fixed slots:',
     '   type: "tool" (one software tool, app, repo, model or website to USE), "tool_list" (several tools), "workflow" (a how-to built from tools, e.g. an n8n automation), "gig" (ONE platform that pays people for tasks or freelance work), "gig_list" (several such platforms), "opportunity" (a specific fellowship, internship, job opening, course, program, contest or paid offer to apply for - even when it is from a tech company or about AI), "income_claim" (a headline earning figure, e.g. "earn 3 lakh/month training AI", with or without platforms), "news" (an event or announcement), "other" (not tech, not earning).',
-    '   items: each tool / platform / opportunity the post is ABOUT (role subject), in post order, at most 6. Each item: {"name", "github_repo", "domain", "listing", "promises"}. name = the own name of the platform or tool as the post shows it (keep an OCR misspelling such as "Scnibie" rather than invent one), never a description like "Transcription Platform" or "AI jobs". listing = the exact title of the ONE specific job, project, program or contest the post shows for that item, copied as written ("Plumeria - Voice Message Collection Project", "AI Quality Analyst (Hindi)"); leave it out when the post is about the platform in general.',
+    '   items: each tool / platform / opportunity the post is ABOUT (role subject), in post order - EVERY one, however long the list (each site the post names is its own item; job cards of one platform are ONE item, the platform). Each item: {"name", "github_repo", "domain", "listing", "promises"}. name = the own name of the platform or tool as the post shows it (keep an OCR misspelling such as "Scnibie" rather than invent one), never a description like "Transcription Platform" or "AI jobs". listing = the exact title of the ONE specific job, project, program or contest the post shows for that item, copied as written ("Plumeria - Voice Message Collection Project", "AI Quality Analyst (Hindi)"); leave it out when the post is about the platform in general.',
     '   promises: only slots the post actually promises; leave out every slot it does not mention. Tool slots: cost (free, price, "no API key"), license ("open source"), what_it_does (main features it claims), needs (hardware, OS, "runs on any laptop", "no GPU"), safety ("safe", "official", "no ban"), replaces ("replaces ElevenLabs", "better than Cursor", "works like X"). Earning/opportunity slots: pay (the figure and unit), pays_in (cash, gift cards, points, products), who_can_join ("anyone", "students", "no experience", "from India", "no matter your skill"), cost_to_join ("free to join"), open_now ("hiring now", "spots left"), payout (PayPal, UPI, "instant withdrawal"), deadline.',
     '   COPY the post\'s own words or figure into each slot, short (under 12 words), in the post\'s language. Never paraphrase, translate, soften, round or drop a word: "free" stays "free", "no matter what skill you have" stays as said, "up to" and "approx" stay.',
     '   license gets every licence or open-source word, as written ("MIT", "Apache-2.0", "open source"). cost is ONLY price words (free, ₹0, $20/mo, "no API key") - never "open source".',
@@ -923,6 +992,10 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     ...(hits.length ? [
       '   Code found these phrases in the post (speech, caption and screen text count the same). Put EACH one into the right slot of the right item, with the words around it, or into not_checkable / ignored:',
       '   ' + hits.map((h) => '"' + h.text + '"').join(', '),
+    ] : []),
+    ...(sites.length ? [
+      '   Sites the post names, each with the slide or sentence it appears in. Make EACH site an item (its own name, domain = the site), and fill its promises ONLY from its own slide text - a figure on another slide belongs to another item. The slide heading ("Watching Ads") is not an item name:',
+      ...sites.map((x) => '   - ' + x.site + ' : "' + x.context + '"'),
     ] : []),
     '',
     'Respond ONLY with valid JSON in this exact structure:',
@@ -953,7 +1026,7 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     results.push(await callGroq(apiKey, [
       { role: 'system', content: 'You are an expert technical entity and claim extraction system. Output strictly valid JSON.' },
       { role: 'user', content: buildPrompt(parts[i], { index: i, count: parts.length }) },
-    ], { job: 'extract', json: true, temperature: 0, accept: (d) => d && (Array.isArray(d.tools) || typeof d.tech_name === 'string') }));
+    ], { job: 'extract', json: true, temperature: 0, maxTokens: 8000, accept: (d) => d && (Array.isArray(d.tools) || typeof d.tech_name === 'string') }));
   }
   if (parts.length > 1) setJobNote(null);
   const data = results.length === 1 ? results[0] : mergeExtractions(results);
@@ -964,25 +1037,33 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
   if (data.card && typeof data.card === 'object') {
     const postText = transcript + '\n' + ocrText;
     const hits = cardHits(transcript + '\n' + cleanOcr);
-    let check = checkCard(data.card, postText, hits);
+    const sites = earningText ? postSites(transcript, cleanOcr) : [];
+    // Sites the post names that no item covers (by its domain or name) are leftovers too.
+    const missingSites = () => sites.filter((x) => !((data.card && data.card.items) || []).some((it) =>
+      siteHost(it.domain || '') === x.site || flatKey(it.name).includes(flatKey(x.site.split('.')[0])) || flatKey(x.site.split('.')[0]).includes(flatKey(it.name))));
+    let check = checkCard(data.card, postText, hits, sites);
     let reasked = false;
-    if (check.leftovers.length && parts.length === 1) {
+    let siteLeft = missingSites();
+    if ((check.leftovers.length || siteLeft.length) && parts.length === 1) {
       try {
         const again = await callGroq(apiKey, [
           { role: 'system', content: 'You are an expert technical entity and claim extraction system. Output strictly valid JSON.' },
           { role: 'user', content: buildPrompt(parts[0], { index: 0, count: 1 }) },
           { role: 'assistant', content: JSON.stringify({ card: data.card }) },
-          { role: 'user', content: 'You missed these phrases from the post: ' + check.leftovers.map((h) => '"' + h.text + '"').join(', ') +
-            '. Put each into the right slot of the right item, copied with the words around it, or into not_checkable / ignored if it is background. Keep everything else. Respond ONLY with {"card": {...the full card...}}.' },
-        ], { job: 'extract', json: true, temperature: 0, accept: (d) => d && d.card && Array.isArray(d.card.items) });
+          { role: 'user', content: (check.leftovers.length ? 'You missed these phrases from the post: ' + check.leftovers.map((h) => '"' + h.text + '"').join(', ') +
+            '. Put each into the right slot of the right item, copied with the words around it, or into not_checkable / ignored if it is background. ' : '') +
+            (siteLeft.length ? 'You missed these sites the post names - add each as its own item with promises from its own slide: ' + siteLeft.map((x) => x.site + ' ("' + x.context.slice(0, 80) + '")').join('; ') + '. ' : '') +
+            'Keep everything else. Respond ONLY with {"card": {...the full card...}}.' },
+        ], { job: 'extract', json: true, temperature: 0, maxTokens: 8000, accept: (d) => d && d.card && Array.isArray(d.card.items) });
         reasked = true;
         data.card = again.card;
-        check = checkCard(data.card, postText, hits);
+        check = checkCard(data.card, postText, hits, sites);
+        siteLeft = missingSites();
       } catch (e) {
         console.warn('Card re-ask failed: ' + e.message);
       }
     }
-    data.card.check = { hits: hits.length, rejected: check.rejected, leftovers: check.leftovers.map((h) => h.text), reasked };
+    data.card.check = { hits: hits.length, sites: sites.length, rejected: check.rejected, leftovers: check.leftovers.map((h) => h.text), sites_missed: siteLeft.map((x) => x.site), reasked };
   }
 
   // Rule 7 asks for list items as "12. Word2Vec" so none is skipped; drop the

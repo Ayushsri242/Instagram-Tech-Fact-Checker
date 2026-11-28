@@ -6,7 +6,7 @@
 // from those same sources; every answer carries a quote that code checks.
 // Bad news (paid, needs a paid key, heavy needs) is asked a second time in a
 // different way; if the two answers disagree the field is not_found.
-import { githubLookup, githubSearch, readPage } from './verifiers';
+import { githubLookup, githubSearch, hfLookup, readPage } from './verifiers';
 
 const NF = 'not_found';
 const key = (s) => String(s || '').toLowerCase().replace(/^\s*\d{1,3}\s*[.):-]\s*/, '').replace(/[^a-z0-9]/g, '');
@@ -14,6 +14,10 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀
 const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const host = (u) => (String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '';
 
+// Hosts that are platforms, never a tool's own site (a bare "github.com" or "huggingface.co" on screen).
+const PLATFORM_HOST = /^(?:www\.)?(?:github\.com|github\.io|huggingface\.co|hf\.co|gitlab\.com|pypi\.org|npmjs\.com|youtube\.com|instagram\.com|google\.com|linktr\.ee|bit\.ly|x\.com|twitter\.com|medium\.com|t\.me|discord\.gg|colab\.research\.google\.com)$/i;
+// A documented free local option turns "needs a paid key" into free (CrewAI, Promptfoo, OpenMAIC).
+const LOCAL_OK = /\bollama\b|lm studio|llama\.cpp|\bvllm\b|local (?:llms?|models?)|run(?:s)? (?:it )?locally|self-hosted models?|open-weight models?/i;
 const COST_WORDS = /no api key|without an api key|ollama|lm studio|local model|runs locally|free|\$|₹|€|price|pricing|plan|subscription|credit|api key|api_key|token|paid|pay|cost|licen[cs]e|open[- ]?source|trial|billing|account/i;
 const NEEDS_WORDS = /gpu|vram|\bram\b|\d\s?gb|cpu|cuda|nvidia|apple silicon|windows|mac|linux|android|ios|docker|python|node|requir|install|key|account|browser|chrome/i;
 
@@ -75,6 +79,7 @@ const passages = (text, re, k = 3) => {
 const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, alive: NF, maker: NF, license: NF, activity: null, what_it_does: NF, safety: [] };
   let gh = null;
+  const itemHost = PLATFORM_HOST.test(host(item.domain)) ? '' : host(item.domain);
   const tries = [];
   if (item.github_repo && SLUG.test(item.github_repo)) tries.push(item.github_repo);
   for (const s of ctx.printedRepos || []) {
@@ -83,14 +88,17 @@ const resolveItem = async (item, ctx) => {
   }
   for (const slug of tries) { gh = await githubLookup(slug); if (gh) break; }
   // GitHub search only for posts that talk about GitHub / open source, and only on an exact name match.
-  if (!gh && ctx.githubPost && key(item.name).length >= 4) {
+  if (!gh && ctx.githubPost && key(item.name).length >= 4 && !/huggingface/i.test(String(item.domain || ''))) {
     const hit = (await githubSearch(item.name)).find((r) => key(r.name) === key(item.name));
     if (hit) gh = await githubLookup(hit.full_name);
   }
   // Fixed search when the reader gave no link: "<name> github" on GitHub posts, else "<name> official site".
   // A result counts only if every word of the name is in its title or address.
   let searchedSite = '';
-  if (!gh && !host(item.domain) && ctx.search && ctx.searches < 3) {
+  // A Hugging Face model (the post shows huggingface.co): its own page and license, not a GitHub copy.
+  let hf = null;
+  if (!gh && (/huggingface/i.test(ctx.postText || '') || /huggingface|hf\.co/i.test(String(item.domain || '')))) hf = await hfLookup(item.name);
+  if (!gh && !hf && !itemHost && ctx.search && ctx.searches < ctx.maxSearches) {
     ctx.searches++;
     const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
     const rows = await ctx.search([item.name + (ctx.githubPost ? ' github' : ' official site')]).catch(() => []);
@@ -116,8 +124,16 @@ const resolveItem = async (item, ctx) => {
       last_release: gh.release ? `${gh.release.tag_name} (${String(gh.release.published_at || '').slice(0, 10)})` : null };
     if (d.description) out.what_it_does = { value: d.description, source: d.html_url };
     out.safety = safetyFlags(gh, gh.readme);
+  } else if (hf) {
+    const i = hf.info || {};
+    out.official_link = 'https://huggingface.co/' + i.id;
+    out.alive = 'live';
+    out.maker = i.author || String(i.id || '').split('/')[0] || NF;
+    const lic = (i.cardData && i.cardData.license) || ((i.tags || []).find((t) => /^license:/.test(t)) || '').replace('license:', '');
+    out.license = lic ? (/^apache-2\.0$/i.test(lic) ? 'Apache-2.0' : /^mit$/i.test(lic) ? 'MIT' : /openrail|cc-by-nc|non-commercial|llama|gemma/i.test(lic) ? 'source_available' : lic) : 'none';
+    out.activity = { likes: i.likes, downloads: i.downloads, last_push: String(i.lastModified || '').slice(0, 10), last_release: null };
   } else {
-    const dom = host(item.domain) || searchedSite;
+    const dom = itemHost || searchedSite;
     if (dom && dom.includes('.')) {
       siteText = await readPage('https://' + dom, 6000);
       if (siteText && !/Target URL returned error \d+/i.test(siteText)) {
@@ -138,6 +154,10 @@ const resolveItem = async (item, ctx) => {
       const t = await readPage(d.homepage, 5000);
       if (t) sources.push({ url: d.homepage, text: t });
     }
+  }
+  if (hf) {
+    sources.push({ url: out.official_link, text: `Hugging Face facts: license ${out.license}` });
+    if (hf.readme) sources.push({ url: out.official_link + '#readme', text: hf.readme.replace(/\s+/g, ' ') });
   }
   if (siteText) {
     sources.push({ url: out.official_link, text: siteText });
@@ -160,26 +180,39 @@ const checkQuote = (item, quote, re) => {
   const q = norm(quote);
   if (q.length < 4 || !re.test(String(quote))) return null;
   const src = item.sources.find((s) => norm(s.text).includes(q));
-  return src ? src.url : null;
+  if (!src) return null;
+  // Rule 11 B3(c): on a site not named after the item (claude.com for "Claude Code"), the passage
+  // around the quote must name the item, or the fact may be about another product.
+  const own = /github\.com|huggingface\.co/.test(src.url) || key(host(src.url)).includes(key(item.out.name));
+  if (!own) {
+    const t = norm(src.text);
+    const at = t.indexOf(q);
+    if (!t.slice(Math.max(0, at - 400), at + q.length + 400).includes(norm(item.out.name))) return null;
+  }
+  return src.url;
 };
 
 export const fillToolCard = async (card, { ask, search, printedRepos = [], postText = '' } = {}) => {
-  const items = ((card && card.items) || []).slice(0, 7);
+  const items = (card && card.items) || [];
   const githubPost = /github|open[- ]?source|repo\b/i.test(postText) || printedRepos.length > 0;
   const resolved = [];
-  const ctx = { printedRepos, githubPost, search, searches: 0 };
+  const ctx = { printedRepos, githubPost, search, searches: 0, postText, maxSearches: Math.max(3, items.length) };
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
   const withText = resolved.filter((r) => r.sources.length);
   for (const r of resolved) { r.out.cost = { value: NF }; r.out.needs = { value: NF, heavy: null }; }
   if (withText.length && ask) {
+    // Every item is checked: big lists go in batches of 6 items per call (the model and the
+    // per-minute limits wait as needed).
+    for (let c = 0; c < withText.length; c += 6) {
+    const part = withText.slice(c, c + 6);
     const prompt = [
       'For each software tool below, read ONLY the passages given for it (from its own repo, README or site) and answer two questions.',
       'cost.value: "free" (fully free to use, no paid key needed) | "free_tier" (free with limits; paid plans exist) | "paid" (no free use) | "needs_paid_key" (the tool is free but needs a paid API key or paid account to work; a free or local option documented = "free") | "not_found".',
       'needs.value: what a normal person must have to run it (GPU/VRAM, OS, phone version, Docker, an account, an API key), under 15 words, or "not_found". needs.heavy: true only if it would stop a normal laptop user (big GPU, one OS only, paid account); ordinary installs are not heavy.',
       'Every answer needs "quote": exact words copied from that item\'s passages that show it. No quote, no answer: use "not_found".',
       '',
-      buildPack(withText.map((r) => r)),
+      buildPack(part),
       '',
       'Respond ONLY with JSON: {"items":[{"n":1,"cost":{"value":"free","detail":"the catch in under 12 words, or empty","quote":"exact words"},"needs":{"value":"short","heavy":false,"quote":"exact words"}}]}',
     ].join('\n');
@@ -188,7 +221,7 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
         (d) => d && Array.isArray(d.items));
       stats.calls++;
       for (const a of ans.items || []) {
-        const r = withText[Number(a.n) - 1];
+        const r = part[Number(a.n) - 1];
         if (!r) continue;
         const c = a.cost || {};
         const cs = c.value && c.value !== NF ? checkQuote(r, c.quote, COST_WORDS) : null;
@@ -198,6 +231,18 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
         if (ns) r.out.needs = { value: nd.value, heavy: Boolean(nd.heavy), source: ns, quote: nd.quote };
       }
     } catch (e) { stats.error = e.message; }
+    }
+
+    for (const r of withText) {
+      if (r.out.cost.value === 'needs_paid_key') {
+        const doc = r.sources.find((x) => LOCAL_OK.test(x.text));
+        if (doc) {
+          const m = doc.text.match(LOCAL_OK);
+          const at = doc.text.indexOf(m[0]);
+          r.out.cost = { value: 'free', detail: 'your own API key, or a free local model', source: doc.url, quote: doc.text.slice(Math.max(0, at - 80), at + 80).trim(), basis: 'code' };
+        }
+      }
+    }
 
     // Bad news asked again, as a yes/no question (rule 11 B4).
     const doubt = withText.filter((r) => ['paid', 'needs_paid_key'].includes(r.out.cost.value) || r.out.needs.heavy);

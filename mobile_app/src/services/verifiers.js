@@ -288,6 +288,24 @@ export const githubLookup = async (slug) => {
     return null;
   }
 };
+// Nov 28: a Hugging Face model by name - the exact-name match only (a re-upload elsewhere is not it).
+export const hfLookup = async (name) => {
+  const k = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (k.length < 4) return null;
+  try {
+    const { data } = await axios.get('https://huggingface.co/api/models', { params: { search: String(name).trim(), limit: 10, sort: 'downloads', direction: -1 }, timeout: TIMEOUT });
+    const hit = (Array.isArray(data) ? data : []).find((m) => String(m.id || '').split('/').pop().toLowerCase().replace(/[^a-z0-9]/g, '') === k);
+    if (!hit) return null;
+    const [info, readme] = await Promise.all([
+      axios.get(`https://huggingface.co/api/models/${hit.id}`, { timeout: TIMEOUT }).then((r) => r.data).catch(() => hit),
+      axios.get(`https://huggingface.co/${hit.id}/raw/main/README.md`, { timeout: TIMEOUT, responseType: 'text' }).then((r) => String(r.data || '')).catch(() => ''),
+    ]);
+    return { info, readme };
+  } catch (e) {
+    return null;
+  }
+};
+
 // Most-starred repos whose NAME matches; [] when none or not checked.
 export const githubSearch = async (name) => {
   try {
