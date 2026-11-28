@@ -153,6 +153,66 @@ const quoteSource = (r, quote, re) => {
   return s ? s.url : null;
 };
 
+// ---- Fields code reads itself (rule 11 B2): same page, same answer every run ----------------
+const CASH_METHODS = /\b(?:paypal|payoneer|bank transfers?|bank accounts?|wire transfers?|direct deposit|wise|upi|airtm|revolut|skrill|stripe)\b/i;
+const MIN_PAYOUT = /minimum (?:payout|withdrawal|cash ?out|balance|amount|threshold)[^.]{0,40}?(?:[$₹€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:usd|inr|dollars?|euros?))|(?:[$₹€£]\s?\d[\d,.]*)\s?minimum/i;
+const POINTS_EARN = /\b(?:earn|collect|get|receive|award(?:ed)?)\b[^.]{0,40}\b(?:points|coins)\b|\b(?:points|coins)\b[^.]{0,30}\b(?:per|for each|for every)\b/i;
+const GIFT_ONLY = /\b(?:gift cards?|vouchers?|amazon cards?)\b/i;
+const WORLDWIDE = /\b(?:worldwide|from around the world|anywhere in the world|any country|all countries|globally|across the globe|in over \d+ countries|from \d+\+? countries)\b/i;
+const INDIA_OK = /\bindia\b/i;
+const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
+const FREE_JOIN = /\b(?:free to (?:join|sign up|register|apply)|joining is free|free registration|registration is free|sign(?:ing)? up is free|participation is free|membership[^.]{0,30}\bis free|never (?:ask you to |have to |need to )?pay(?: anything)?(?: to join)?|no (?:registration|sign-?up|joining|membership) fees?|it'?s free to)\b/i;
+const FEE_JOIN = /\b(?:registration|joining|sign-?up|membership|onboarding) fee\b[^.]{0,20}?[$₹€£]\s?\d|\bpay\s?[$₹€£]\s?\d[\d,.]*\s?to (?:join|register|start)\b/i;
+
+const sentenceAt = (text, idx) => {
+  const t = String(text);
+  const start = Math.max(t.lastIndexOf('. ', idx), t.lastIndexOf('? ', idx), t.lastIndexOf('\n', idx)) + 1;
+  let end = t.slice(idx).search(/[.?!](?:\s|$)/);
+  end = end === -1 ? Math.min(t.length, idx + 200) : idx + end + 1;
+  return t.slice(start, end).trim().slice(0, 260);
+};
+const firstHit = (sources, re) => {
+  for (const s of sources) {
+    const t = String(s.text).replace(/\s+/g, ' ');
+    const m = t.match(re);
+    if (m && !CLIENT_SIDE.test(sentenceAt(t, m.index))) return { url: s.url, quote: sentenceAt(t, m.index), m };
+  }
+  return null;
+};
+const codeFields = (r) => {
+  // The listing page first, then the platform's worker pages; client pages never count.
+  const src = r.sources.filter((s) => !CLIENT_PAGE.test(s.url));
+  const o = r.out;
+  const code = (field, value, hit, extra = {}) => { o[field] = { value, source: hit.url, quote: hit.quote, basis: 'code', ...extra }; };
+
+  const cash = firstHit(src, CASH_METHODS);
+  if (cash) {
+    const all = src.map((s) => s.text).join(' ');
+    const methods = [...new Set((all.match(new RegExp(CASH_METHODS.source, 'gi')) || []).map((x) => x.toLowerCase().replace(/s$/, '')))].slice(0, 5);
+    const min = firstHit(src, MIN_PAYOUT);
+    code('payout', methods.join(', ') + (min ? '; minimum: ' + min.m[0].slice(-30) : ''), cash);
+  }
+  const points = firstHit(src, POINTS_EARN);
+  const gift = firstHit(src, GIFT_ONLY);
+  if (points) code('pays_in', 'points', points);
+  else if (cash && gift) code('pays_in', 'mixed', cash);
+  else if (cash) code('pays_in', 'cash', cash);
+  else if (gift) code('pays_in', 'gift_cards', gift);
+
+  const no = firstHit(src, INDIA_NO);
+  const india = firstHit(src, INDIA_OK);
+  const world = firstHit(src, WORLDWIDE);
+  const keepValue = o.who_can_join.value !== NF ? o.who_can_join.value : null;
+  if (no) code('who_can_join', keepValue || no.quote.slice(0, 80), no, { india: 'no' });
+  else if (world) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
+  else if (india && /eligib|join|apply|participa|resident|located|countr|open to|available in/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
+
+  const fee = firstHit(src, FEE_JOIN);
+  const free = firstHit(src, FREE_JOIN);
+  if (fee) code('cost_to_join', 'fee: ' + fee.m[0], fee);
+  else if (free) code('cost_to_join', 'free', free);
+};
+
 const SYS = 'You read official platform pages precisely. Output strictly valid JSON.';
 
 export const fillOppCard = async (card, { ask, search } = {}) => {
@@ -204,14 +264,17 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
       }
     } catch (e) { stats.error = e.message; }
 
-    // Bad news asked again as yes/no (rule 11 B4).
+    // Code's own readings win over the model's for the fields code can read.
+    withText.forEach(codeFields);
+
+    // Bad news asked again as yes/no (rule 11 B4). Code readings are not re-asked.
     const qs = [];
     withText.forEach((r, i) => {
       const o = r.out;
-      if (o.open_now.value === 'closed') qs.push([i, 'open_now', `Is ${o.name} accepting new people now?`]);
-      if (o.who_can_join.india === 'no') qs.push([i, 'india', `Can a person living in India join ${o.name}?`]);
-      if (o.pays_in.value !== NF && o.pays_in.value !== 'cash') qs.push([i, 'pays_in', `Does ${o.name} pay workers in cash (bank, PayPal or similar)?`]);
-      if (o.cost_to_join.value === 'fee') qs.push([i, 'cost_to_join', `Is joining ${o.name} free for workers?`]);
+      if (o.open_now.value === 'closed' && o.open_now.basis !== 'code') qs.push([i, 'open_now', `Is ${o.name} accepting new people now?`]);
+      if (o.who_can_join.india === 'no' && o.who_can_join.basis !== 'code') qs.push([i, 'india', `Can a person living in India join ${o.name}?`]);
+      if (o.pays_in.value !== NF && o.pays_in.value !== 'cash' && o.pays_in.basis !== 'code') qs.push([i, 'pays_in', `Does ${o.name} pay workers in cash (bank, PayPal or similar)?`]);
+      if (o.cost_to_join.value === 'fee' && o.cost_to_join.basis !== 'code') qs.push([i, 'cost_to_join', `Is joining ${o.name} free for workers?`]);
     });
     if (qs.length) {
       const prompt2 = ['Answer each question ONLY from the passages. Answer "yes", "no" or "unclear", with an exact quote.', '',
@@ -232,6 +295,7 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
       });
     }
   }
+  if (!ask) withText.forEach(codeFields);
   stats.searches = ctx.searches;
   return { items: resolved.map((r) => r.out), stats };
 };
