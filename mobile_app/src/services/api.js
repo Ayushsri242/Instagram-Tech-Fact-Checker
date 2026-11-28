@@ -855,6 +855,11 @@ export const checkCard = (card, postText, hits) => {
       }
     }
     it.promises = p;
+    // The listing title is copied from the post too, or dropped.
+    if (it.listing != null && (typeof it.listing !== 'string' || !inPost(it.listing, post))) {
+      if (typeof it.listing === 'string' && it.listing && it.listing !== 'null') rejected.push(`${it.name}.listing: ${it.listing}`);
+      delete it.listing;
+    }
   }
   const placedRaw = [
     ...((card && card.items) || []).flatMap((it) => Object.values(it.promises || {})),
@@ -902,7 +907,7 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     '10. For each tool give "role": "subject" if a claim is ABOUT it (its offer, price, pay, release, feature, job), "mention" if it is only named in passing ("works with Codex", "better than ChatGPT", "paid via PayPal"). And "check": what exactly must be verified about it, in under 8 words, keeping figures ("1 million free tokens offer", "pays $40 per hour", "new open-source release", "hiring interns", "runs without a GPU"). Fame does not matter: a famous tool is a subject when the claim is about it.',
     '11. "card" - the post\'s promises sorted into fixed slots:',
     '   type: "tool" (one software tool, app, repo, model or website to USE), "tool_list" (several tools), "workflow" (a how-to built from tools, e.g. an n8n automation), "gig" (ONE platform that pays people for tasks or freelance work), "gig_list" (several such platforms), "opportunity" (a specific fellowship, internship, job opening, course, program, contest or paid offer to apply for - even when it is from a tech company or about AI), "income_claim" (a headline earning figure, e.g. "earn 3 lakh/month training AI", with or without platforms), "news" (an event or announcement), "other" (not tech, not earning).',
-    '   items: each tool / platform / opportunity the post is ABOUT (role subject), in post order, at most 6. Each item: {"name", "github_repo", "domain", "promises"}.',
+    '   items: each tool / platform / opportunity the post is ABOUT (role subject), in post order, at most 6. Each item: {"name", "github_repo", "domain", "listing", "promises"}. listing = the exact title of the ONE specific job, project, program or contest the post shows for that item, copied as written ("Plumeria - Voice Message Collection Project", "AI Quality Analyst (Hindi)"); leave it out when the post is about the platform in general.',
     '   promises: only slots the post actually promises; leave out every slot it does not mention. Tool slots: cost (free, price, "no API key"), license ("open source"), what_it_does (main features it claims), needs (hardware, OS, "runs on any laptop", "no GPU"), safety ("safe", "official", "no ban"), replaces ("replaces ElevenLabs", "better than Cursor", "works like X"). Earning/opportunity slots: pay (the figure and unit), pays_in (cash, gift cards, points, products), who_can_join ("anyone", "students", "no experience", "from India", "no matter your skill"), cost_to_join ("free to join"), open_now ("hiring now", "spots left"), payout (PayPal, UPI, "instant withdrawal"), deadline.',
     '   COPY the post\'s own words or figure into each slot, short (under 12 words), in the post\'s language. Never paraphrase, translate, soften, round or drop a word: "free" stays "free", "no matter what skill you have" stays as said, "up to" and "approx" stay.',
     '   license gets every licence or open-source word, as written ("MIT", "Apache-2.0", "open source"). cost is ONLY price words (free, ₹0, $20/mo, "no API key") - never "open source".',
@@ -918,7 +923,7 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     ] : []),
     '',
     'Respond ONLY with valid JSON in this exact structure:',
-    '{"post_topic":"tech","tech_name":"Primary title or main tool/website name","is_multi_tool":true,"tools":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain_url":"domain.com or null","pip_command":"pip install ... or null","claim":"Core feature or claim stated","role":"subject","check":"what to verify"}],"claimed_features":["claim 1","claim 2"],"search_queries":["query 1","query 2"],"card":{"type":"tool","items":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain":"domain.com or null","promises":{"cost":"post words"},"claims_secret":false}],"not_checkable":["post words"],"ignored":["phrase"],"motive":"none"}}',
+    '{"post_topic":"tech","tech_name":"Primary title or main tool/website name","is_multi_tool":true,"tools":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain_url":"domain.com or null","pip_command":"pip install ... or null","claim":"Core feature or claim stated","role":"subject","check":"what to verify"}],"claimed_features":["claim 1","claim 2"],"search_queries":["query 1","query 2"],"card":{"type":"tool","items":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain":"domain.com or null","listing":"exact listing title or null","promises":{"cost":"post words"},"claims_secret":false}],"not_checkable":["post words"],"ignored":["phrase"],"motive":"none"}}',
   ].join('\n');
   };
 

@@ -1,0 +1,237 @@
+// Opportunity card fields (step 4: CARD_DESIGN.md 4.2 and 11 B). Not wired into the app yet.
+//
+// Sources are the platform's OWN pages only: its front page and one fixed search
+// restricted to its domain (pay, requirements, FAQ). One model call reads every
+// field of every item and must quote the page; code checks each quote (on the
+// page, right kind of fact) and parses pay figures out of the quote itself.
+// Bad news (closed, not open to India, not cash, a fee) is asked again as a
+// yes/no question; if the answers disagree the field is not_found.
+// red_flags needs strong sources (regulator, news) and is not filled yet.
+import { readPage } from './verifiers';
+
+const NF = 'not_found';
+const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹€£]+/g, ' ').trim();
+const host = (u) => ((String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '').replace(/^www\./, '');
+const NOT_OFFICIAL = /reddit|youtube|medium\.com|linkedin|instagram|facebook|twitter|x\.com|quora|glassdoor|indeed|trustpilot|wikipedia|blog/i;
+
+const KIND = {
+  open_now: /open|clos|waitlist|wait list|hiring|apply|application|position|join|ended|full|paus|accepting|available|sign ?up|get started|register|create (?:an|your) account|start earning/i,
+  pay: /\d/,
+  pays_in: /cash|paypal|point|gift|card|voucher|coin|reward|product|bank|payment|paid|money|usd|\$|₹|€|£/i,
+  who_can_join: /countr|india|worldwide|global|anywhere|age|\b1[68]\b|years|resident|located|eligib|united states|\bus\b|\buk\b|canada|anyone|native|speak|fluent|citizen/i,
+  cost_to_join: /free|fee|cost|charge|pay|₹|\$|registration|no cost/i,
+  payout: /paypal|payoneer|bank|upi|wire|transfer|minimum|withdraw|payout|payment|threshold|gift card/i,
+  deadline: /\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i,
+};
+const FIELDS = Object.keys(KIND);
+// What clients or customers pay the platform is not worker pay (Scribie, OpenTrain's contract fee).
+const CLIENT_SIDE = /client|customer|for business|businesses|enterprise|hire (?:an?|top|our)|hiring cost|pricing|price per|contract initiation|you will pay|per seat|subscription|plans? start|talent fee|platform fee|median \$/i;
+
+// Pay figures parsed by code from the quote: "$15 - $40 per hour" -> 15, 40, USD, hour.
+export const parsePay = (quote) => {
+  const q = String(quote || '');
+  const cur = /₹|\brs\.?\s?\d|\binr\b|rupee/i.test(q) ? 'INR' : /€|\beur/i.test(q) ? 'EUR' : /£|\bgbp/i.test(q) ? 'GBP' : /\$|usd|dollar/i.test(q) ? 'USD' : null;
+  // Only figures next to a currency sign or word: "$12 for 30 messages" is 12, not 30.
+  const MONEY_NUM = /(?:[$₹€£]|\b(?:usd|inr|eur|gbp|rs\.?)\s?)\s?(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\b|(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\s*(?:usd|inr|eur|gbp|dollars?|rupees|euros?)\b/gi;
+  const nums = [...q.matchAll(MONEY_NUM)].map((m) => {
+    const v = parseFloat(String(m[1] || m[3]).replace(/,/g, ''));
+    const mult = m[2] || m[4] || '';
+    return /lakh/i.test(mult) ? v * 100000 : /k/i.test(mult) ? v * 1000 : v;
+  }).filter((v) => v > 0 && v < 10000000);
+  const unit = (q.match(/(?:per|\/|an?|each)\s*(?:[a-z]+\s)?(hour|hr|task|study|session|survey|test|review|minute|min|day|week|month|year|project|submission|participant|audio hour)/i) || [])[1] || null;
+  if (!nums.length) return null;
+  return { min: Math.min(...nums), max: Math.max(...nums), currency: cur, unit: unit && unit.replace(/^hr$/i, 'hour').replace(/^min$/i, 'minute').toLowerCase() };
+};
+
+const passagesFor = (text, k = 4) => {
+  const t = String(text || '').replace(/\s+/g, ' ');
+  const all = new RegExp(Object.values(KIND).filter((r) => r !== KIND.pay && r !== KIND.deadline).map((r) => r.source).join('|') + '|\\$\\s?\\d|₹\\s?\\d|per hour|/hr', 'gi');
+  const chunks = [];
+  for (let i = 0; i < t.length && chunks.length < 60; i += 400) chunks.push(t.slice(i, i + 450));
+  return chunks.map((c, i) => ({ c, i, n: (c.match(all) || []).length })).filter((x) => x.n > 1)
+    .sort((a, b) => b.n - a.n || a.i - b.i).slice(0, k).sort((a, b) => a.i - b.i).map((x) => x.c);
+};
+
+const resolveItem = async (item, ctx) => {
+  const out = { name: item.name, official_link: NF, exists: NF, red_flags: 'not_checked' };
+  for (const f of FIELDS) out[f] = { value: NF };
+  let dom = host(item.domain);
+  if (!dom && ctx.search && ctx.searches < 6) {
+    ctx.searches++;
+    const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
+    const rows = await ctx.search([item.name + ' official site']).catch(() => []);
+    const hit = (rows || []).find((r) => {
+      const hay = norm((r.title || '') + ' ' + (r.url || ''));
+      return words.length && words.every((w) => hay.includes(w)) && !NOT_OFFICIAL.test(r.url || '');
+    });
+    if (hit) dom = host(hit.url);
+  }
+  const sources = [];
+  if (dom && dom.includes('.')) {
+    const home = await readPage('https://' + dom, 6000);
+    if (home && !/Target URL returned error \d+/i.test(home)) {
+      out.official_link = 'https://' + dom + '/';
+      out.exists = 'yes';
+      sources.push({ url: out.official_link, text: home });
+    }
+    // The post's specific listing first: its own page decides pay, open_now and who can join
+    // (Nov 28: DataForce's generic search returned another project's $468 pay).
+    if (item.listing && ctx.search && ctx.searches < 12) {
+      ctx.searches++;
+      const rows = await ctx.search([item.listing + ' ||exa:domains=' + dom]).catch(() => []);
+      const words = norm(item.listing).split(' ').filter((w) => w.length >= 4);
+      const hit = (rows || []).filter((x) => host(x.url).endsWith(dom.split('.').slice(-2).join('.')))
+        .find((x) => { const h = norm((x.title || '') + ' ' + (x.pagePreview || '').slice(0, 600)); return words.filter((w) => h.includes(w)).length >= Math.ceil(words.length * 0.6); });
+      if (hit) {
+        // The full page: search previews stop at 2,500 characters, before the pay section.
+        const full = await readPage(hit.url, 10000);
+        const text = full && full.length > (hit.pagePreview || '').length ? full : hit.pagePreview;
+        if (text) { sources.unshift({ url: hit.url, text, listing: true }); out.listing_page = hit.url; }
+      }
+    }
+    // Two fixed searches on the platform's own domain (same words every run, so the cache hits;
+    // the first is the old money flow's official query).
+    for (const q of [' official pay rate jobs apply', ' FAQ who can join countries payment methods minimum withdrawal']) {
+      if (!ctx.search || ctx.searches >= 12) break;
+      ctx.searches++;
+      const rows = await ctx.search([item.name + q + ' ||exa:domains=' + dom]).catch(() => []);
+      const own = (rows || []).filter((x) => host(x.url).endsWith(dom.split('.').slice(-2).join('.')) && !sources.some((s) => s.url === x.url));
+      for (const r of own.slice(0, 3)) {
+        const text = r.pagePreview && r.pagePreview.length > 400 ? r.pagePreview : await readPage(r.url, 6000);
+        if (text) sources.push({ url: r.url, text });
+      }
+    }
+    if (sources.length && out.exists === NF) { out.exists = 'yes'; out.official_link = 'https://' + dom + '/'; }
+  }
+  // With the post's own listing found, the site's OTHER listings (same path, another project) are dropped.
+  if (out.listing_page) {
+    const prefix = out.listing_page.replace(/\/[^/]*\/?$/, '/');
+    for (let k = sources.length - 1; k >= 0; k--) {
+      if (!sources[k].listing && sources[k].url.startsWith(prefix) && sources[k].url !== out.listing_page) sources.splice(k, 1);
+    }
+  }
+  out.sources_read = sources.map((x) => x.url + ' (' + x.text.length + ')');
+  return { out, sources, listing: item.listing || null };
+};
+
+// Passage words per field: each field gets its own best chunks from ALL of an item's pages,
+// so the front page cannot take every seat (Nov 28: UserTesting's payment FAQ was cut off).
+const PICK = {
+  pay: /\$\s?\d|₹\s?\d|€\s?\d|£\s?\d|\d+\s?(?:usd|inr|dollars?|rupees)|per (?:hour|task|test|study|minute|session)|\/\s?h(?:ou)?r|earn|compensation|incentive|rate/gi,
+  who_can_join: /countr|india|eligib|located|resident|\bage\b|\b18\b|worldwide|anywhere|requirement|native|fluent/gi,
+  payout: /paypal|payoneer|bank|withdraw|minimum|payout|threshold|transfer|\bupi\b|gift card/gi,
+  pays_in: /cash|paypal|points?|gift|reward|voucher|coins?|paid in/gi,
+  open_now: /hiring|apply|application|open|closed|waitlist|accepting|join now|sign up/gi,
+  cost_to_join: /free|fee|charge|never ask you to pay|cost to join/gi,
+  deadline: /deadline|last date|until|closes on|apply by/gi,
+};
+const CLIENT_PAGE = /pricing|client-help|for-business|enterprise|\/blog|\/about|careers\/?$|case-stud|\/plans?\b/i;
+const chunksOf = (text) => {
+  const t = String(text || '').replace(/\s+/g, ' ');
+  const out = [];
+  for (let i = 0; i < t.length && out.length < 60; i += 400) out.push(t.slice(i, i + 450));
+  return out;
+};
+const pack = (items) => items.map((it, n) => {
+  const pool = it.sources.filter((s) => !CLIENT_PAGE.test(s.url)).flatMap((s) => chunksOf(s.text).map((c) => ({ url: s.url, c, listing: s.listing })));
+  const per = items.length > 3 ? 1 : 2;
+  const chosen = [];
+  for (const re of Object.values(PICK)) {
+    pool.map((x) => ({ ...x, n: (x.c.match(re) || []).length + (x.listing ? 2 : 0) })).filter((x) => x.n > (x.listing ? 2 : 0))
+      .sort((a, b) => b.n - a.n).slice(0, per + 2)
+      .filter((x) => !chosen.includes(x)).slice(0, per).forEach((x) => { if (!chosen.some((y) => y.c === x.c)) chosen.push(x); });
+  }
+  return `### Item ${n + 1}: ${it.out.name}${it.listing ? ' - listing: ' + it.listing : ''}\n` + (chosen.length ? chosen.map((l) => `[${l.listing ? 'LISTING ' : ''}${l.url}] ${l.c}`).join('\n') : '(no source text found)');
+}).join('\n\n');
+
+// A quote may join fragments with "..." (the model does): every fragment must be on the same page.
+const quoteSource = (r, quote, re) => {
+  if (!re.test(String(quote || ''))) return null;
+  const parts = String(quote).split(/\.{3}|…/).map(norm).filter((x) => x.length >= 4);
+  if (!parts.length) return null;
+  const s = r.sources.find((x) => { const t = norm(x.text); return parts.every((q) => t.includes(q)); });
+  return s ? s.url : null;
+};
+
+const SYS = 'You read official platform pages precisely. Output strictly valid JSON.';
+
+export const fillOppCard = async (card, { ask, search } = {}) => {
+  const items = ((card && card.items) || []).slice(0, 6);
+  const ctx = { search, searches: 0 };
+  const resolved = [];
+  for (const it of items) resolved.push(await resolveItem(it, ctx));
+  const stats = { calls: 0 };
+  const withText = resolved.filter((r) => r.sources.length);
+  if (withText.length && ask) {
+    const prompt = [
+      'For each earning platform below, read ONLY the passages given for it (from its own site) and fill these fields. The reader is in INDIA and wants to WORK or take part (worker, freelancer, tester, participant).',
+      'Every field is about WORKERS, never about clients or companies that hire: skip client prices, hiring fees, plans and "pricing".',
+      'When an item names a specific listing, answer for THAT listing (its page is marked LISTING); other projects on the site do not count for pay or open_now.',
+      'open_now: "open" | "waitlist" | "closed" (program ended or applications closed) | "not_found".',
+      'pay: the worker pay the page states (NOT what clients pay), copied with its figures and unit, e.g. "$15 - $40 per hour".',
+      'pays_in: "cash" (paid by PayPal, bank, Payoneer, Wise or similar) | "points" (points/coins that convert to cash) | "gift_cards" | "products" | "mixed" (cash or gift cards) | "not_found".',
+      'who_can_join: eligibility in short words; "india": "yes" (India listed, or worldwide / any country / global) | "no" (India excluded, or only named other countries) | "limited" (some projects or languages only) | "not_found".',
+      'cost_to_join: "free" | "fee" (then give the amount) | "not_found".',
+      'payout: methods and minimum withdrawal in short words, or "not_found".',
+      'deadline: a date, or "not_found".',
+      'Every field needs "quote": exact words copied from that item\'s passages. No quote, no answer: {"value":"not_found"}.',
+      '',
+      pack(withText),
+      '',
+      'Respond ONLY with JSON: {"items":[{"n":1,"open_now":{"value":"open","quote":"..."},"pay":{"value":"$15 - $40 per hour","quote":"..."},"pays_in":{"value":"cash","quote":"..."},"who_can_join":{"value":"worldwide, 18+","india":"yes","quote":"..."},"cost_to_join":{"value":"free","quote":"..."},"payout":{"value":"PayPal, $10 minimum","quote":"..."},"deadline":{"value":"not_found"}}]}',
+    ].join('\n');
+    try {
+      const ans = await ask([{ role: 'system', content: SYS }, { role: 'user', content: prompt }], (d) => d && Array.isArray(d.items));
+      stats.calls++;
+      for (const a of ans.items || []) {
+        const r = withText[Number(a.n) - 1];
+        if (!r) continue;
+        for (const f of FIELDS) {
+          const v = a[f] || {};
+          if (!v.value || v.value === NF) continue;
+          const src = quoteSource(r, v.quote, KIND[f]);
+          if (!src) continue;
+          const field = { value: String(v.value), source: src, quote: v.quote };
+          if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) ? v.india : NF;
+          if ((f === 'pay' || f === 'cost_to_join') && CLIENT_SIDE.test(String(v.quote))) continue;
+          if (f === 'pay') {
+            const p = parsePay(v.quote);
+            if (!p) continue; // a pay answer whose quote has no figure is not a pay answer
+            Object.assign(field, p);
+          }
+          r.out[f] = field;
+        }
+      }
+    } catch (e) { stats.error = e.message; }
+
+    // Bad news asked again as yes/no (rule 11 B4).
+    const qs = [];
+    withText.forEach((r, i) => {
+      const o = r.out;
+      if (o.open_now.value === 'closed') qs.push([i, 'open_now', `Is ${o.name} accepting new people now?`]);
+      if (o.who_can_join.india === 'no') qs.push([i, 'india', `Can a person living in India join ${o.name}?`]);
+      if (o.pays_in.value !== NF && o.pays_in.value !== 'cash') qs.push([i, 'pays_in', `Does ${o.name} pay workers in cash (bank, PayPal or similar)?`]);
+      if (o.cost_to_join.value === 'fee') qs.push([i, 'cost_to_join', `Is joining ${o.name} free for workers?`]);
+    });
+    if (qs.length) {
+      const prompt2 = ['Answer each question ONLY from the passages. Answer "yes", "no" or "unclear", with an exact quote.', '',
+        pack(withText), '', qs.map((q, k) => `q${k + 1}: ${q[2]}`).join('\n'), '',
+        'Respond ONLY with JSON: {"answers":[{"id":"q1","answer":"no","quote":"exact words"}]}'].join('\n');
+      let by = {};
+      try {
+        const ans2 = await ask([{ role: 'system', content: SYS }, { role: 'user', content: prompt2 }], (d) => d && Array.isArray(d.answers));
+        stats.calls++;
+        by = Object.fromEntries((ans2.answers || []).map((a) => [String(a.id), String(a.answer || '').toLowerCase()]));
+      } catch (e) { /* unconfirmed: dropped below */ }
+      qs.forEach(([i, f], k) => {
+        // The bad answer stands only if the second ask also says it (answers "no" to the good question).
+        if (by[`q${k + 1}`] === 'no') return;
+        const o = withText[i].out;
+        if (f === 'india') o.who_can_join = { ...o.who_can_join, india: NF, disagreed: true };
+        else o[f] = { value: NF, disagreed: true };
+      });
+    }
+  }
+  stats.searches = ctx.searches;
+  return { items: resolved.map((r) => r.out), stats };
+};
