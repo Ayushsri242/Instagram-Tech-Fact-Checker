@@ -228,7 +228,11 @@ class WebValidator {
             exaFailedUntil = now + 5 * 60_000L
         }
         // Recipe queries may carry Exa filters after " ||exa:"; other engines get plain text.
-        val query = query.substringBefore(" ||exa:")
+        // Nov 29: a domain filter becomes "site:" so DuckDuckGo / Bing still search the platform's
+        // own pages (without it the card's official-page searches returned random sites).
+        val siteDomain = query.substringAfter(" ||exa:", "").split(";")
+            .firstOrNull { it.trim().startsWith("domains=") }?.substringAfter("domains=")?.split(",")?.firstOrNull()?.trim()
+        val query = query.substringBefore(" ||exa:") + (if (!siteDomain.isNullOrBlank()) " site:$siteDomain" else "")
         if (now >= ddgBlockedUntil) {
             val ddg = searchDuckDuckGoChecked(query, maxResults)
             if (ddg != null) return SearchOutcome(ddg, "ddg", false)

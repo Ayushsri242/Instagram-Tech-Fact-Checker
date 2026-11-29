@@ -7,7 +7,7 @@ import { logRun } from './runlog';
 import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
-import { fillOppCard, parsePay as parseOppPay, REQ_CATS } from './opp_card';
+import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
 import { toolVerdict, oppVerdict } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
@@ -51,6 +51,7 @@ let modelsUsed = {};
 let lastSearchBlocked = false;
 export const searchCooldownMs = () => (lastSearchBlocked ? 30000 : 0);
 export const resetModelsUsed = () => { modelsUsed = {}; };
+export const cardModelUsed = () => modelsUsed.card || '';
 const describeModelsUsed = () =>
   Object.keys(modelsUsed).map((k) => k + '=' + modelsUsed[k]).join(' ');
 
@@ -697,12 +698,21 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
     setJobNote('Checking the card');
     const ask = (messages, accept) => askCard(apiKey, messages, accept);
     const search = (qs) => TechFactChecker.gatherEvidence(qs);
-    const filled = earning
+    delete modelsUsed.card;
+    let filled = earning
       ? await fillOppCard(card, { ask, search })
       : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText });
+    // Backup model answered: money cards keep only what code read itself.
+    if (earning && /qwen/i.test(modelsUsed.card || '')) filled = keepCodeFieldsOnly(filled);
     const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled);
+    // Nov 29 backup test: without Exa, DuckDuckGo blocks and Bing returns little, so most fields stay
+    // "not found". The card says so instead of looking empty.
+    const health = String((await TechFactChecker.getLastSearchHealth().catch(() => '')) || '');
+    const searchNote = /blocked=[1-9]/.test(health) && !/exa=[1-9]|hits=[1-9]/.test(health)
+      ? 'Web search was blocked during this check, so many facts could not be looked up. Try again later.' : null;
     return { type: card.type, verdict: v.verdict, items: v.items, fields: filled.items, motive: card.motive || 'none',
-      not_checkable: card.not_checkable || [], stats: filled.stats, ms: Date.now() - t0 };
+      not_checkable: card.not_checkable || [], stats: filled.stats, search: health, search_note: searchNote,
+      backup_model: /qwen/i.test(modelsUsed.card || ''), ms: Date.now() - t0 };
   } catch (e) {
     console.warn('Card flow failed: ' + e.message);
     return { type: card.type, verdict: 'ERROR', error: String(e.message || e).slice(0, 300), ms: Date.now() - t0 };
@@ -3024,6 +3034,8 @@ const normalizeReport = (report, evidence, opts = {}) => {
 // Instagram fetch and an API call per case, which is why earlier sessions kept
 // tuning against a single reel and calling it a pass.
 // Card step 2: the one model call that fills a card's text fields (card.js).
+// Test hook (backup tests): run a job on another model chain, e.g. the card on qwen only.
+export const setModelChain = (job, models) => { if (Array.isArray(models) && models.length) MODEL_CHAINS[job] = models; };
 export const askCard = (apiKey, messages, accept) =>
   callGroq(apiKey, messages, { job: 'card', json: true, temperature: 0, maxTokens: 6000, accept });
 
@@ -3629,13 +3641,24 @@ export const analyzeReelApi = async (url) => {
   }
 };
 
+// Ask AI search (Nov 29). It used DuckDuckGo's result page only (titles, no page text), so the
+// chat contradicted itself on the phone. Now: the app's own search (Exa first, then DuckDuckGo /
+// Bing, with page text), top results with their source; DuckDuckGo's page only as a last resort.
 const performQuickSearch = async (query) => {
+  try {
+    await loadExaKeyIntoNative().catch(() => {});
+    const rows = (await TechFactChecker.gatherEvidence([query])) || [];
+    const usable = rows.filter((r) => r && r.url && !SEARCH_PAGE.test(String(r.url))).slice(0, 4);
+    if (usable.length) {
+      return usable.map((r, i) => `[${i + 1}] ${r.title || ''} (${r.url})\n${String(r.pagePreview || r.snippet || '').replace(/\s+/g, ' ').slice(0, 450)}`)
+        .join('\n\n').slice(0, 2200);
+    }
+  } catch (e) { /* fall back below */ }
   try {
     const { data } = await axios.get(
       'https://r.jina.ai/https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query),
       { timeout: 10000, headers: { Accept: 'text/plain' }, responseType: 'text' }
     );
-    // Return the first 1500 chars of Jina markdown
     return String(data || '').slice(0, 1500);
   } catch (e) {
     return 'Search failed.';

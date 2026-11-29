@@ -282,6 +282,20 @@ const usersSay = async (item, dom, ctx) => {
   return users;
 };
 
+// Backup model (Nov 29): when the card's model call fell back to qwen, only the facts code read
+// itself are kept. qwen said "open" for 3 closed platforms and gave 2 more wrong pay figures on the
+// unseen reels, while code-read fields were equally right on both models.
+export const keepCodeFieldsOnly = (filled) => {
+  for (const o of (filled && filled.items) || []) {
+    for (const f of ['open_now', 'pay', 'pays_in', 'who_can_join', 'cost_to_join', 'payout', 'deadline']) {
+      if (o[f] && o[f].value !== NF && o[f].basis !== 'code') o[f] = { value: NF, dropped: 'backup model' };
+    }
+    o.backup_model = true;
+    o.should_register = registerSummary(o);
+  }
+  return filled;
+};
+
 // "Should I register?": a plain summary built by code from the card, every part with a source.
 export const registerSummary = (o) => {
   const parts = [];
