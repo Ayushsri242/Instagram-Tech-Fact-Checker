@@ -6,6 +6,9 @@ import { runVerifiers, fillMissingPageText, readPage, setGithubToken } from './v
 import { logRun } from './runlog';
 import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
+import { fillToolCard } from './card';
+import { fillOppCard, parsePay as parseOppPay, REQ_CATS } from './opp_card';
+import { toolVerdict, oppVerdict } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -677,6 +680,36 @@ export const setClaimJudge = (on) => { claimJudge = Boolean(on); };
 // Per-claim checking (Nov 23); off = the old single-judge path with A.2.
 let perClaim = true;
 export const setPerClaim = (on) => { perClaim = Boolean(on); };
+
+// Card flow side by side (CARD_PLAN step 5, Nov 29): for tool and money reels the card is filled
+// and judged after the old flow, logged next to it, and returned as result.card. The screen still
+// shows the old verdict. A card failure never touches the old result.
+let cardFlow = true;
+export const setCardFlow = (on) => { cardFlow = Boolean(on); };
+const CARD_TOOL_TYPES = new Set(['tool', 'tool_list', 'workflow']);
+const CARD_EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
+const runCardFlow = async (apiKey, card, transcript, ocrText) => {
+  if (!cardFlow || !card || !(CARD_TOOL_TYPES.has(card.type) || CARD_EARNING_TYPES.has(card.type))) return null;
+  const t0 = Date.now();
+  const earning = CARD_EARNING_TYPES.has(card.type);
+  const postText = transcript + ' ' + ocrText;
+  try {
+    setJobNote('Checking the card');
+    const ask = (messages, accept) => askCard(apiKey, messages, accept);
+    const search = (qs) => TechFactChecker.gatherEvidence(qs);
+    const filled = earning
+      ? await fillOppCard(card, { ask, search })
+      : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText });
+    const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled);
+    return { type: card.type, verdict: v.verdict, items: v.items, fields: filled.items, motive: card.motive || 'none',
+      not_checkable: card.not_checkable || [], stats: filled.stats, ms: Date.now() - t0 };
+  } catch (e) {
+    console.warn('Card flow failed: ' + e.message);
+    return { type: card.type, verdict: 'ERROR', error: String(e.message || e).slice(0, 300), ms: Date.now() - t0 };
+  } finally {
+    setJobNote(null);
+  }
+};
 
 // The same piece of text on every slide - creator handle, series header, page
 // footer - is kept once. Short fragments (numbers, "1/20") are always kept:
@@ -3468,6 +3501,10 @@ export const analyzeReelApi = async (url) => {
     (listPost ? listTitle(modelTechName, claimsData.tools, media.author) : null) ||
     'Unidentified';
 
+  // The card flow, side by side with the verdict above (the screen keeps the old verdict).
+  const cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
+  if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
+
   await logRun({
     timestamp: new Date().toISOString(),
     shortcode: (String(url).match(/(?:reel|p)\/([A-Za-z0-9_-]+)/) || [])[1] || url,
@@ -3526,7 +3563,10 @@ export const analyzeReelApi = async (url) => {
         p: (e.pagePreview || '').length,
       }))
     ),
-    reportJson: JSON.stringify(normalized),
+    // The card rides inside reportJson too, so it reaches the Sheet without a script change.
+    reportJson: JSON.stringify(cardResult ? { ...normalized, card: cardResult } : normalized),
+    cardVerdict: cardResult ? cardResult.verdict : '',
+    cardJson: cardResult ? JSON.stringify(cardResult).slice(0, 40000) : '',
     transcript,
     ocrText,
     caption: media.caption || '',
@@ -3572,6 +3612,8 @@ export const analyzeReelApi = async (url) => {
     tools: normalizeTools(claimsData.tools),
     claims: claimsData.claimed_features || [],
     sources: evidence,
+    // Card flow result (shown later by the card screen; the old verdict stays on screen for now).
+    card: cardResult,
   };
   } catch (e) {
     await logRun({

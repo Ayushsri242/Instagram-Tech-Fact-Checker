@@ -64,6 +64,8 @@ const COLUMNS = [
   'title',            // the title the app shows (techName above is the model's raw name)
   'tokens',           // per job: model, input/output/cached tokens as Groq reported; total counts toward the daily limit
   'search',           // web search health: engines used (ddg/bing/none), hits, blocked searches, retries
+  'cardVerdict',      // card flow verdict, side by side with the old one (Nov 29)
+  'cardJson',         // the card: fields per item with sources, item verdicts and reasons
 ];
 
 const cell = (v) => {
