@@ -930,6 +930,22 @@ export const checkCard = (card, postText, hits, sites = []) => {
       delete it.listing;
     }
   }
+  // Sites on the SAME slide share that slide's promises ("Watching Ads | mypoints.com |
+  // inboxdollar.com | 600 a day": the 600 a day is said for both).
+  const items = (card && Array.isArray(card.items)) ? card.items : [];
+  const siteOf = (it) => ctxIdx.find((x) => siteHost(it.domain || '') === x.site || (flatKey(it.name).length >= 4 && flatKey(x.site.split('.')[0]).includes(flatKey(it.name))));
+  for (const it of items) {
+    const mine = siteOf(it);
+    if (!mine) continue;
+    const ctxText = (sites.find((x) => x.site === mine.site) || {}).context;
+    for (const other of items) {
+      const o = other !== it && siteOf(other);
+      if (!o || (sites.find((x) => x.site === o.site) || {}).context !== ctxText) continue;
+      for (const [slot, val] of Object.entries(other.promises || {})) {
+        if (!(slot in (it.promises || {})) && typeof val === 'string' && inPost(val, mine.idx)) it.promises = { ...(it.promises || {}), [slot]: val };
+      }
+    }
+  }
   const placedRaw = [
     ...((card && card.items) || []).flatMap((it) => Object.values(it.promises || {})),
     ...((card && card.not_checkable) || []), ...((card && card.ignored) || []),

@@ -118,6 +118,27 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
     else add('pay', 'MISLEADING', `post says "${p.pay}", official top is ${real.value} (more than 2x above)`);
   }
 
+  // What users report earning (2+ review pages): a claim more than 2x above it is HYPE at most;
+  // user reports never make a platform MISLEADING on their own (rubric).
+  const up = f.users && f.users.pay;
+  // The post's own figure may have no currency sign (":600 a day"): read it as dollars, as the labels do.
+  const bare = !claim && p.pay && String(p.pay).match(/(\d[\d,.]*)\s*(?:a|per|\/)\s*(day|week|month|hour)\b/i);
+  const claimU = claim || (bare ? { max: parseFloat(bare[1].replace(/,/g, '')), currency: 'USD', unit: bare[2].toLowerCase() } : null);
+  if (claimU && up && claimU.max) {
+    const claim = claimU;
+    const perDay = { day: 1, week: 1 / 7, month: 1 / 30, year: 1 / 365 }[claim.unit];
+    const cUnit = perDay ? 'day' : claim.unit;
+    // Compared per day for time units (a day/week/month claim vs per-day reports), else same unit.
+    const basis = up.basis || up.unit;
+    if (cUnit && cUnit === basis && up.median_usd > 0) {
+      checks++;
+      const c = toUsd(claim.max, claim.currency) * (perDay || 1);
+      const said = `$${up.low_usd}-$${up.high_usd} per ${up.unit}`;
+      if (c > 2 * up.median_usd) add('users_pay', 'HYPE', `post says "${p.pay}", users report about ${said} (${up.pages} review pages)`);
+      else add('users_pay', 'TRUE', `in line with what users report (about ${said})`);
+    }
+  }
+
   // Paid in: products instead of cash is the opposite; points / gift cards are a catch.
   const pin = f.pays_in && f.pays_in.value;
   // An earning post promises money for every platform it lists, even without a per-item pay line.

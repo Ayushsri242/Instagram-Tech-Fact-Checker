@@ -479,8 +479,9 @@ export const fillMissingPageText = async (rows, limit = 4) => {
 export const checkTrustpilot = async (url, platform, opts = {}) => {
   const text = await readPage(url, 5000);
   if (!text) return [];
-  const score = (text.match(/TrustScore\s*([0-9.]+)\s*out of 5/i) || [])[1] || null;
-  const count = (text.match(/([\d,.]+k?)\s+(?:total\s+)?reviews/i) || [])[1] || null;
+  // Nov 29: Trustpilot now puts the score in the title ("rated "Average" with 3.4 / 5 on Trustpilot").
+  const score = (text.match(/TrustScore\s*([0-9.]+)\s*out of 5/i) || text.match(/with\s+([0-9.]+)\s*\/\s*5\s+on Trustpilot/i) || [])[1] || null;
+  const count = (text.match(/(\d[\d,.]*k?)\s+(?:total\s+)?reviews/i) || text.match(/Reviews\s+(\d[\d,.]*k?)/i) || [])[1] || null;
   // Oct 26: oxaam.com's page says "This company's rating is unavailable due
   // to a breach of our guidelines" - the most telling line on it, and the
   // judge never saw it.

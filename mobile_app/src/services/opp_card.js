@@ -7,7 +7,7 @@
 // Bad news (closed, not open to India, not cash, a fee) is asked again as a
 // yes/no question; if the answers disagree the field is not_found.
 // red_flags needs strong sources (regulator, news) and is not filled yet.
-import { readPage } from './verifiers';
+import { readPage, checkTrustpilot } from './verifiers';
 
 const NF = 'not_found';
 const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
@@ -170,7 +170,131 @@ const resolveItem = async (item, ctx) => {
     if ((y && newest && y < newest) || USER_PAGE.test(sources[k].url)) sources.splice(k, 1);
   }
   out.sources_read = sources.map((x) => x.url + ' (' + x.text.length + ')');
+  // What users say (CARD_PLAN step 3): review pages, read by code. Never stated as official fact.
+  out.users = await usersSay(item, dom, ctx);
   return { out, sources, listing: item.listing || null };
+};
+
+// ---- What users say -------------------------------------------------------------------------
+const REVIEW_SKIP = /duckduckgo|bing\.com\/search|google\.[a-z.]+\/search|youtube\.com|instagram\.com|facebook\.com|tiktok\.com/i;
+const EARN_SENT = /\b(?:earn(?:ed|ing|s)?|make|made|making|paid|get paid|got paid|cash(?:ed)? out|income|pays?|payout)\b/i;
+const EXPERIENCE = /\b(?:i|i've|i'm|my|we|most|typical(?:ly)?|average(?:d|s)?|on average|realistic(?:ally)?|users? (?:report|earn|make)|members (?:earn|make)|people (?:earn|make)|expect|usually|in my experience)\b/i;
+const NOT_A_REPORT = /\b(?:claims?|claimed|like some|minimum|threshold|cash ?out at|million|billion|has paid|paid out over|up to|as much as|potential(?:ly)?|could earn|can earn up)\b/i;
+const PROBLEM = /\b(?:never (?:got|been|received?) paid|not (?:been )?paid|didn'?t (?:get|receive) (?:my )?pay(?:ment)?|haven'?t (?:been|got) paid|payments? (?:is |are |was |were )?(?:late|delayed|pending|missing|on hold)|withdrawal (?:problems?|issues?|pending|denied|rejected)|account (?:was |got )?(?:banned|closed|suspended|deactivated)|scam(?:med)?)\b/i;
+const COMPETE = /\b(?:wait ?list(?:ed)?|no (?:tasks|surveys|work|projects|studies) (?:available|left)|few (?:tasks|surveys|projects|studies)|hard to (?:get|qualify|find work)|disqualif\w+|screened out|rarely (?:get|qualify)|dry spells?|not enough (?:work|tasks))\b/i;
+const PER_DAY = { day: 1, week: 1 / 7, month: 1 / 30, year: 1 / 365 };
+const sentencesOf = (t) => String(t || '').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/).filter((x) => x.length > 15 && x.length < 400);
+
+const usersSay = async (item, dom, ctx) => {
+  const users = { trustpilot: null, pay: null, problems: null, competition: null, sources: [] };
+  const generic = norm(item.name).split(' ').every((w) => GENERIC_WORDS.has(w));
+  if (!ctx.search || generic || item.name_unverified) return users;
+  const own = dom ? dom.split('.').slice(-2).join('.') : null;
+  const rows = [];
+  for (const q of [' reviews trustpilot', ' how much can you really earn reddit']) {
+    if (ctx.searches >= ctx.maxSearches) break;
+    ctx.searches++;
+    for (const r of (await ctx.search([item.name + q]).catch(() => [])) || []) {
+      if (!r || !r.url || REVIEW_SKIP.test(r.url) || (own && host(r.url).endsWith(own))) continue;
+      // The page must be about THIS platform: its name (or domain) in the title or text.
+      const hay = norm((r.title || '') + ' ' + (r.pagePreview || '').slice(0, 800));
+      const nameK = norm(item.name).split(' ').filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
+      if (!nameK.length || !nameK.every((w) => hay.includes(w))) continue;
+      if (!rows.some((x) => x.url === r.url)) rows.push(r);
+    }
+  }
+  // The post's link vs the real site: when review results keep naming a domain 1-2 letters off the
+  // printed one (inboxdollar.com -> inboxdollars.com), the post's link is probably not the real site.
+  if (dom) {
+    const label = dom.split('.')[0];
+    const tally = {};
+    for (const r of rows) {
+      const u = String(r.url || '').toLowerCase();
+      for (const d of [host(u), ...[...u.matchAll(/\/((?:www\.)?[a-z0-9-]+\.(?:com|ai|io|co|net|org|in|app))(?=[/?#]|$)/g)].map((m) => m[1].replace(/^www\./, ''))]) {
+        const l = d.split('.')[0];
+        if (l !== label && l.length >= 4 && editDistance(l, label) <= 2) tally[d] = (tally[d] || 0) + 1;
+      }
+    }
+    const [real, n] = Object.entries(tally).sort((a, b) => b[1] - a[1])[0] || [];
+    if (real && n >= 2) users.post_link = { printed: dom, likely_real: real, mentions: n };
+  }
+  // Trustpilot: the existing check reads score, review count and Trustpilot's own warning.
+  const tp = rows.find((r) => /trustpilot\.com\/review\//i.test(r.url) && (!own || r.url.toLowerCase().includes(own)));
+  if (tp) {
+    const got = await checkTrustpilot(tp.url, item.name).catch(() => []);
+    const s = (got[0] && got[0].snippet) || '';
+    const score = (s.match(/TrustScore ([0-9.]+)/) || [])[1];
+    users.trustpilot = { score: score ? Number(score) : null, reviews: (s.match(/from ([\d,.]+k?) reviews/) || [])[1] || null,
+      warning: /TRUSTPILOT WARNING/.test(s), source: tp.url };
+  }
+  // The platform's own pages are not reviews, also when the post printed a misspelt domain
+  // (inboxdollar.com printed, inboxdollars.com/blog read as a "review").
+  const nameKey = norm(item.name).replace(/ /g, '').replace(/(com|ai|io|co|net|org|in)$/, '');
+  const ownish = (u) => { const l = host(u).split('.').slice(-2)[0] || ''; return (dom && editDistance(l, dom.split('.')[0]) <= 2) || (nameKey.length >= 4 && editDistance(l, nameKey) <= 2); };
+  const pages = rows.filter((r) => !ownish(r.url)).slice(0, 8).map((r) => ({ url: r.url, text: r.pagePreview || r.snippet || '' })).filter((p) => p.text.length > 80);
+  users.sources = pages.map((p) => p.url);
+  // Earnings users report: only experience sentences ("I made", "most users earn", "typically",
+  // "realistically"); never questions, quoted claims, minimums, company totals or salary tables.
+  // Kept only when 2+ pages roughly agree (within 3x); shown in the unit reviewers use.
+  const reports = [];
+  for (const p of pages) {
+    if (/glassdoor|indeed|salary|payscale|ziprecruiter/i.test(p.url)) continue;
+    for (const sent of sentencesOf(p.text)) {
+      if (!EARN_SENT.test(sent) || !EXPERIENCE.test(sent) || NOT_A_REPORT.test(sent) || /\?\s*$/.test(sent)) continue;
+      const pay = parsePay(sent);
+      if (!pay || !pay.unit) continue;
+      const usd = (v) => v * ({ USD: 1, INR: 1 / 85, EUR: 1.08, GBP: 1.27 }[pay.currency || 'USD'] || 1);
+      const perDay = PER_DAY[pay.unit];
+      reports.push({ url: p.url, quote: sent.slice(0, 220), unit: pay.unit, kind: perDay ? 'time' : pay.unit,
+        low: usd(pay.min), high: usd(pay.max), perDayHigh: perDay ? usd(pay.max) * perDay : null });
+    }
+  }
+  const byKind = {};
+  for (const r of reports) (byKind[r.kind] = byKind[r.kind] || []).push(r);
+  let best = null;
+  for (const [kind, rs] of Object.entries(byKind)) {
+    const val = (r) => (kind === 'time' ? r.perDayHigh : r.high);
+    // The largest group of reports from 2+ pages whose values are within 3x of each other.
+    for (const anchor of rs) {
+      const group = rs.filter((r) => val(r) <= val(anchor) * 3 && val(r) >= val(anchor) / 3);
+      const pagesN = new Set(group.map((r) => r.url)).size;
+      // 2+ pages that agree: one page alone showed false figures (Gumroad $19-$50,000 a month).
+      if (pagesN >= 2 && (!best || pagesN > best.pages || (pagesN === best.pages && group.length > best.group.length))) best = { kind, group, pages: pagesN };
+    }
+  }
+  if (best) {
+    const units = {};
+    for (const r of best.group) units[r.unit] = (units[r.unit] || 0) + 1;
+    const shown = Object.entries(units).sort((a, b) => b[1] - a[1])[0][0];
+    const inShown = best.group.filter((r) => r.unit === shown);
+    const perDays = best.group.map((r) => r.perDayHigh).filter((v) => v != null).sort((a, b) => a - b);
+    users.pay = { unit: shown, low_usd: Math.min(...inShown.map((r) => r.low)), high_usd: Math.max(...inShown.map((r) => r.high)),
+      per_day_usd: perDays.length ? Math.round(perDays[Math.floor(perDays.length / 2)] * 100) / 100 : null,
+      median_usd: (() => { const v = best.group.map((r) => (best.kind === 'time' ? r.perDayHigh : r.high)).sort((a, b) => a - b); return Math.round(v[Math.floor(v.length / 2)] * 100) / 100; })(),
+      basis: best.kind === 'time' ? 'day' : best.kind, pages: best.pages, quotes: best.group.slice(0, 3).map((x) => ({ quote: x.quote, source: x.url })) };
+  }
+  const count = (re) => {
+    const hits = pages.flatMap((p) => sentencesOf(p.text).filter((x) => re.test(x)).map((x) => ({ quote: x.slice(0, 220), source: p.url })));
+    return hits.length ? { mentions: hits.length, pages: new Set(hits.map((h) => h.source)).size, example: hits[0] } : null;
+  };
+  users.problems = count(PROBLEM);
+  users.competition = count(COMPETE);
+  return users;
+};
+
+// "Should I register?": a plain summary built by code from the card, every part with a source.
+export const registerSummary = (o) => {
+  const parts = [];
+  const u = o.users || {};
+  parts.push(u.post_link ? 'Check the link: the post prints ' + u.post_link.printed + ', reviews point to ' + u.post_link.likely_real : o.exists === 'yes' ? 'Official site found' : 'No official site found');
+  if (u.trustpilot && u.trustpilot.score) parts.push(`Trustpilot ${u.trustpilot.score}/5${u.trustpilot.reviews ? ' from ' + u.trustpilot.reviews + ' reviews' : ''}${u.trustpilot.warning ? ' (Trustpilot warning on this company)' : ''}`);
+  if (o.open_now && o.open_now.value !== NF) parts.push(`hiring: ${o.open_now.value}`);
+  if (o.who_can_join && o.who_can_join.india && o.who_can_join.india !== NF) parts.push(`open to India: ${o.who_can_join.india}`);
+  if (u.pay) parts.push(`users report about $${u.pay.low_usd}-$${u.pay.high_usd} per ${u.pay.unit} (${u.pay.pages} review pages)`);
+  if (u.problems) parts.push(`${u.problems.pages} review pages mention payment or account problems`);
+  if (u.competition) parts.push('users mention waitlists or few tasks');
+  if (o.cost_to_join && o.cost_to_join.value !== NF) parts.push(`joining: ${o.cost_to_join.value}`);
+  return parts.join('; ') + '.';
 };
 
 // Passage words per field: each field gets its own best chunks from ALL of an item's pages,
@@ -222,7 +346,7 @@ const WORLDWIDE = /\b(?:worldwide|from around the world|anywhere in the world|an
 const INDIA_OK = /\bindia\b/i;
 const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
 const MIN_AGE = /(?:at least|minimum age(?: of| is)?|must be(?: at least)?|aged?|over the age of)\s*(1[3-9]|2[01])\b|\b(1[3-9]|2[01])\s*(?:\+|years? (?:of age )?(?:or|and) (?:older|above|over))/i;
-const PRODUCTS = /\b(?:free (?:full-size )?product samples?|product samples?|bzzkits?|free samples? (?:of|from) (?:brands?|products?)|keep the products? (?:you|to) (?:test|try|review))\b/i;
+const PRODUCTS = /\b(?:free (?:full-size )?product samples?|product samples?|bzzkits?|free samples? (?:of|from) (?:[\w'-]+,? ){0,3}(?:brands?|products?)|keep the products? (?:you|to) (?:test|try|review))\b/i;
 // Blocking requirements (labels: a catch the post leaves out that stops a normal viewer).
 // Unpaid qualification tests are normal for this work and are not listed.
 export const REQ_CATS = {
@@ -303,7 +427,7 @@ const SYS = 'You read official platform pages precisely. Output strictly valid J
 export const fillOppCard = async (card, { ask, search } = {}) => {
   const items = (card && card.items) || [];
   // About 4 searches per item (site, listing, 2 official pages); no fixed cap on the list.
-  const ctx = { search, searches: 0, type: card && card.type, maxSearches: Math.max(12, items.length * 4) };
+  const ctx = { search, searches: 0, type: card && card.type, maxSearches: Math.max(12, items.length * 6) };
   const resolved = [];
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
@@ -390,6 +514,7 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
     }
   }
   if (!ask) withText.forEach(codeFields);
+  for (const r of resolved) r.out.should_register = registerSummary(r.out);
   stats.searches = ctx.searches;
   return { items: resolved.map((r) => r.out), stats };
 };
