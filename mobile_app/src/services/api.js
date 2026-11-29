@@ -50,10 +50,13 @@ let modelsUsed = {};
 // waits longer before the next reel (rapid runs are what trip the checks).
 let lastSearchBlocked = false;
 export const searchCooldownMs = () => (lastSearchBlocked ? 30000 : 0);
-export const resetModelsUsed = () => { modelsUsed = {}; };
+// Why a backup model answered, per job (Nov 29); goes into the models column of the run log.
+let modelFallbacks = [];
+export const resetModelsUsed = () => { modelsUsed = {}; modelFallbacks = []; };
 export const cardModelUsed = () => modelsUsed.card || '';
 const describeModelsUsed = () =>
-  Object.keys(modelsUsed).map((k) => k + '=' + modelsUsed[k]).join(' ');
+  Object.keys(modelsUsed).map((k) => k + '=' + modelsUsed[k]).join(' ') +
+  (modelFallbacks.length ? ' | backups used: ' + modelFallbacks.join('; ') : '');
 
 // Groq keys start with gsk_. Anything else is a key for some other service.
 export const isGroqKey = (apiKey) => String(apiKey || '').trim().startsWith('gsk_');
@@ -642,6 +645,10 @@ const callGroq = async (apiKey, messages, { job, json, accept, temperature, maxT
           setJobNote(before);
           continue;
         }
+        // Nov 29: why the next model (the backup) had to answer, for the run log.
+        const status = error.response ? error.response.status : null;
+        const apiMsg = error.response && error.response.data && error.response.data.error && error.response.data.error.message;
+        modelFallbacks.push(`${job}: ${shortModel(model)} failed (${status ? 'HTTP ' + status + ' ' : ''}${String(apiMsg || error.message || 'error').replace(/\s+/g, ' ').slice(0, 90)})`);
         break; // not a rate limit, or still limited after waiting: next model
       }
     }

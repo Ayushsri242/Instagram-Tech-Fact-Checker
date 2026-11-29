@@ -38,6 +38,10 @@ class WebValidator {
         var exaKey: String = ""
         @Volatile
         var exaFailedUntil: Long = 0L
+        // Nov 29: why Exa was not used for the last search ("" = Exa answered). Goes into the
+        // search health line of the run log, so a backup engine never runs without a reason.
+        @Volatile
+        var lastExaFailure: String = ""
         @Volatile
         var ddgBlockedUntil: Long = 0L
         @Volatile
@@ -224,8 +228,12 @@ class WebValidator {
         // "couldn't verify" from 14 to 8. Exa returns page text with each hit.
         if (exaKey.isNotBlank() && now >= exaFailedUntil) {
             val exa = searchExa(query, maxResults)
-            if (exa != null) return SearchOutcome(exa, "exa", false)
+            if (exa != null) { lastExaFailure = ""; return SearchOutcome(exa, "exa", false) }
             exaFailedUntil = now + 5 * 60_000L
+            Log.w("WebValidator", "Exa failed (" + lastExaFailure + ") - backup engines for 5 min")
+        } else {
+            lastExaFailure = if (exaKey.isBlank()) "no Exa key saved"
+                else "cooling down after a failure (" + ((exaFailedUntil - now) / 1000) + "s left)"
         }
         // Recipe queries may carry Exa filters after " ||exa:"; other engines get plain text.
         // Nov 29: a domain filter becomes "site:" so DuckDuckGo / Bing still search the platform's
@@ -301,10 +309,15 @@ class WebValidator {
                 setRequestProperty("x-api-key", exaKey)
             }
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
-            if (conn.responseCode != 200) { conn.disconnect(); return@withContext null }
+            if (conn.responseCode != 200) {
+                // The reason, e.g. "HTTP 402: credits exhausted" or "HTTP 401: invalid key".
+                val err = try { conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" } catch (e: Exception) { "" }
+                lastExaFailure = "HTTP " + conn.responseCode + ": " + err.replace(Regex("\\s+"), " ").take(120)
+                conn.disconnect(); return@withContext null
+            }
             val json = org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             conn.disconnect()
-            val arr = json.optJSONArray("results") ?: return@withContext null
+            val arr = json.optJSONArray("results") ?: run { lastExaFailure = "answer had no results field"; return@withContext null }
             (0 until arr.length()).map { i ->
                 val r = arr.getJSONObject(i)
                 val text = r.optString("text", "")
@@ -316,6 +329,8 @@ class WebValidator {
                 )
             }.filter { it.url.startsWith("http") }
         } catch (e: Exception) {
+            // e.g. "SocketTimeoutException: timeout" or "UnknownHostException" (no internet).
+            lastExaFailure = e.javaClass.simpleName + ": " + (e.message ?: "").take(100)
             null
         }
     }

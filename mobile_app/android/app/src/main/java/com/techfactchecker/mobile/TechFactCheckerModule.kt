@@ -757,7 +757,9 @@ class TechFactCheckerModule(private val reactContext: ReactApplicationContext) :
                 }
                 // e.g. "ddg=3 bing=7 none=0 retry-bing=0 hits=38 blocked=0" - goes to the CSV.
                 lastSearchHealth = engineCounts.entries.joinToString(" ") { it.key + "=" + it.value } +
-                    " hits=" + searchHits + " blocked=" + failedQueries.size + (if (retried > 0) " retried=$retried" else "")
+                    " hits=" + searchHits + " blocked=" + failedQueries.size + (if (retried > 0) " retried=$retried" else "") +
+                    // Nov 29: why a backup engine was used instead of Exa.
+                    (if (WebValidator.lastExaFailure.isNotBlank()) " exa_failed=[" + WebValidator.lastExaFailure + "]" else "")
                 FlowLog.i("search: " + lastSearchHealth)
 
                 // Scrape page text once, for the best few results overall. Doing
