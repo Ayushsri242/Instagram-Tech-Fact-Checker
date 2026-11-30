@@ -13,6 +13,18 @@ const FAMOUS = /^(chatgpt|claude|claude code|gemini|copilot|github copilot|curso
 const PAID_TIER = /\b(?:claude|chatgpt|gpt|gemini|grok|kimi(?: k\d)?|perplexity|cursor|copilot|midjourney|notion|canva|youtube|spotify|linkedin)\s+(?:pro|premium|plus|max|ultra|advanced|business|team)\b/i;
 const OSI_ID = /^(MIT|Apache-2\.0|BSD|BSD-[23]-Clause|ISC|MPL-2\.0|GPL|GPL-[23]\.0|LGPL|LGPL-[23]\.[01]|AGPL-3\.0|Unlicense|0BSD)$/i;
 
+// Nov 30 (first phone test): existence alone never makes a card TRUE when the post makes promises
+// the card could not check ("free, no API key" with no cost found was shown as TRUE). Section 6:
+// no promise checked -> UNVERIFIED. A post that only names a tool stays TRUE on existence.
+const CHECKABLE = ['cost', 'license', 'needs', 'safety', 'pay', 'pays_in', 'who_can_join', 'cost_to_join', 'open_now', 'payout', 'deadline'];
+const finalVerdict = (out, p, checks) => {
+  if (!checks) return 'UNVERIFIED';
+  const promised = Object.keys(p || {}).some((k) => CHECKABLE.includes(k));
+  const onlyExists = out.every((x) => x.field === 'alive' || x.field === 'exists');
+  if (promised && onlyExists) return 'UNVERIFIED';
+  return worst(out.map((x) => x.verdict));
+};
+
 export const toolItemVerdict = (reader, f) => {
   const p = (reader && reader.promises) || {};
   const out = [];
@@ -72,17 +84,27 @@ export const toolItemVerdict = (reader, f) => {
       add('secret', 'HYPE', `called secret/hidden, but it is well known (${stars ? stars + ' stars' : 'famous product'})`);
     }
   }
-  return { verdict: checks ? worst(out.map((x) => x.verdict)) : 'UNVERIFIED', reasons: out };
+  return { verdict: finalVerdict(out, p, checks), reasons: out };
 };
 
 // Post verdict = the worst item; items with nothing checked do not count.
+// Nov 30 gate: a clean result (TRUE) needs most items checked beyond "it exists"; one live item
+// cannot vouch for 17 unchecked ones (Oxaam, fellowships). A problem found on any item still counts.
+const postVerdict = (items) => {
+  const checked = items.filter((x) => x.verdict !== 'UNVERIFIED');
+  if (!checked.length) return 'UNVERIFIED';
+  const v = worst(checked.map((x) => x.verdict));
+  if (v !== 'TRUE') return v;
+  const real = items.filter((x) => x.reasons.some((r) => r.field !== 'alive' && r.field !== 'exists'));
+  return checked.length * 2 >= items.length && (real.length || items.length === 1) ? 'TRUE' : 'UNVERIFIED';
+};
+
 export const toolVerdict = (readerCard, filled) => {
   const items = ((readerCard && readerCard.items) || []).map((r, i) => {
     const f = ((filled && filled.items) || [])[i] || {};
     return { name: f.name || r.name, ...toolItemVerdict(r, f) };
   });
-  const checked = items.filter((x) => x.verdict !== 'UNVERIFIED');
-  return { verdict: checked.length ? worst(checked.map((x) => x.verdict)) : 'UNVERIFIED', items };
+  return { verdict: postVerdict(items), items };
 };
 
 // ---- Opportunity verdict (step 5: CARD_DESIGN.md 6 + 10.1, RUBRIC.md money rules) ----------
@@ -186,7 +208,7 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   else if (open === 'waitlist') { checks++; add('open_now', 'PARTIALLY_TRUE', 'waitlist only'); }
   else if (open === 'open' && p.open_now) { checks++; add('open_now', 'TRUE', 'open now'); }
 
-  return { verdict: checks ? worst(out.map((x) => x.verdict)) : 'UNVERIFIED', reasons: out };
+  return { verdict: finalVerdict(out, p, checks), reasons: out };
 };
 
 // Post verdict = the worst platform (rubric, multi-platform rule of 2026-11-27).
@@ -196,6 +218,20 @@ export const oppVerdict = (readerCard, filled, ctx = {}) => {
     const f = ((filled && filled.items) || [])[i] || {};
     return { name: f.name || r.name, ...oppItemVerdict(r, f, c) };
   });
-  const checked = items.filter((x) => x.verdict !== 'UNVERIFIED');
-  return { verdict: checked.length ? worst(checked.map((x) => x.verdict)) : 'UNVERIFIED', items };
+  return { verdict: postVerdict(items), items };
+};
+
+// Hybrid (Nov 30 gate audit): the card checks each named tool/site, the old flow checks the
+// headline promise ("hired in 2 days", "$15 per song"). The post gets the worse of the two;
+// when one side could not check, the other decides.
+const OPEN = (v) => !v || v === 'UNVERIFIED' || v === 'CANNOT_TELL' || v === '-';
+// Goal (Nov 28): no false facts, and an honest reel is never called bad. Only the card's sourced
+// facts can make a reel MISLEADING / FAKE; the old flow's headline judgment can raise it to HYPE at
+// most (Nov 30 gate: its MISLEADING on Fliki and Genspark reels were honest reels).
+const BAD = (v) => v === 'MISLEADING' || v === 'FAKE';
+export const combineVerdicts = (cardV, oldV) => {
+  const o = OPEN(oldV) ? null : BAD(oldV) ? 'HYPE' : oldV;
+  if (OPEN(cardV)) return o || 'UNVERIFIED';
+  if (BAD(cardV) || !o) return cardV;
+  return o === 'HYPE' ? worst([cardV, 'HYPE']) : cardV;
 };

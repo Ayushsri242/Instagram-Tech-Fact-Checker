@@ -8,6 +8,7 @@
 // yes/no question; if the answers disagree the field is not_found.
 // red_flags needs strong sources (regulator, news) and is not filled yet.
 import { readPage, checkTrustpilot } from './verifiers';
+import { cleanSlot, findByClues } from './card';
 
 const NF = 'not_found';
 const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
@@ -75,6 +76,7 @@ const passagesFor = (text, k = 4) => {
 const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, exists: NF, red_flags: 'not_checked' };
   for (const f of FIELDS) out[f] = { value: NF };
+  item = { ...item, domain: cleanSlot(item.domain), listing: cleanSlot(item.listing) };
   let dom = host(item.domain);
   // A domain the reader made up from the name ("scnibie.com") that does not load is dropped,
   // so the name search below runs instead.
@@ -111,6 +113,13 @@ const resolveItem = async (item, ctx) => {
       const limit = k.length <= 7 ? 1 : 2;
       if (scored.length && scored[0].e <= limit && !(scored[1] && scored[1].e === scored[0].e && scored[1].d.split('.')[0] !== scored[0].d.split('.')[0])) dom = scored[0].d;
     } else if (hit) dom = host(hit.url);
+  }
+  // Shown but never named (Nov 30 gate: "Playlist Curator Platform", "Freelancing App"): identify
+  // it from the post's screen phrases; the site must still talk about earning (check below).
+  if (!dom && (item.name_unverified || generic) && ctx.type !== 'income_claim' && ctx.search && ctx.searches < ctx.maxSearches) {
+    ctx.searches++;
+    const f = await findByClues(item, ctx.ocr, ctx.search, ctx.itemNames);
+    if (f) { dom = f.host; out.identified_from_screen = f.hits.slice(0, 4); }
   }
   const sources = [];
   const searched = dom && dom !== host(item.domain);
@@ -356,6 +365,13 @@ const MIN_PAYOUT = /minimum (?:payout|withdrawal|cash ?out|balance|amount|thresh
 const POINTS_EARN = /\b(?:earn|collect|get|receive|award(?:ed)?)\b[^.]{0,40}\b(?:points|coins)\b|\b(?:points|coins)\b[^.]{0,30}\b(?:per|for each|for every)\b/i;
 const GIFT_ONLY = /\b(?:gift cards?|vouchers?|amazon cards?)\b/i;
 const GIFT_PAYOUT = /\b(?:redeem|withdraw|cash ?out|pay(?:s|out)?|rewards?|earn)\b[^.]{0,60}\b(?:gift cards?|vouchers?|amazon cards?)\b|\b(?:gift cards?|vouchers?)\b[^.]{0,40}\b(?:redeem|withdraw|cash ?out|payout|instead of cash)\b/i;
+// "Worldwide" counts as open to India only in a sentence about who can join, never in marketing
+// (Nov 30 gate, 6 platforms: "Trusted by industry leaders worldwide", "Companies worldwide are
+// searching for consumers like you", "offers for worldwide geos", "140+ countries" of brands).
+const ELIGIBLE = /\b(?:join|sign ?up|register|apply|eligib\w*|open to|available (?:to|in)|accept\w*|welcome|participa\w*|contributors?|members?|workers?|freelancers?|testers?|panelists?|raters?|annotators?|experts? from|you can|anyone)\b/i;
+const MARKETING = /\b(?:compan(?:y|ies)|brands?|customers?|clients?|trusted|industry|leaders|businesses|enterprises?|geos?|offers?|advertis\w*|partners?|demo)\b/i;
+const NOT_ALL = /geographic|certain countries|select(?:ed)? countries|supported countries|eligible countries|restrict|some countries|specific countries/i;
+const worldOk = (quote) => ELIGIBLE.test(String(quote)) && !MARKETING.test(String(quote)) && !NOT_ALL.test(String(quote));
 const WORLDWIDE = /\b(?:worldwide|from around the world|anywhere in the world|any country|all countries|globally|across the globe|in over \d+ countries|from \d+\+? countries)\b/i;
 const INDIA_OK = /\bindia\b/i;
 const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
@@ -416,8 +432,9 @@ const codeFields = (r) => {
   const world = firstHit(src, WORLDWIDE);
   const keepValue = o.who_can_join.value !== NF ? o.who_can_join.value : null;
   if (no) code('who_can_join', keepValue || no.quote.slice(0, 80), no, { india: 'no' });
-  else if (world) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
-  else if (india && /eligib|join|apply|participa|resident|located|countr|open to|available in/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
+  else if (world && worldOk(world.quote)) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
+  // India named in a testimonial ('a creator in Germany India') or a country dropdown is not eligibility.
+  else if (india && /eligib|join|apply|participa|resident|located|open to|available in/i.test(india.quote) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
 
   // Requirements from the listing page when there is one (it describes THIS job), else worker pages.
   const reqSrc = src.some((x) => x.listing) ? src.filter((x) => x.listing) : src;
@@ -438,10 +455,10 @@ const codeFields = (r) => {
 
 const SYS = 'You read official platform pages precisely. Output strictly valid JSON.';
 
-export const fillOppCard = async (card, { ask, search } = {}) => {
+export const fillOppCard = async (card, { ask, search, postText = '' } = {}) => {
   const items = (card && card.items) || [];
   // About 4 searches per item (site, listing, 2 official pages); no fixed cap on the list.
-  const ctx = { search, searches: 0, type: card && card.type, maxSearches: Math.max(12, items.length * 6) };
+  const ctx = { search, searches: 0, type: card && card.type, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(12, items.length * 7) };
   const resolved = [];
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
@@ -482,6 +499,8 @@ export const fillOppCard = async (card, { ask, search } = {}) => {
           const field = { value: String(v.value), source: src, quote: v.quote };
           // India needs a quote about countries; "Applications are rolling" is not one (Anthropic Fellows).
           if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) && COUNTRY_WORDS.test(String(v.quote)) ? v.india : NF;
+          // A "yes" without India in the quote needs an eligibility sentence, not marketing.
+          if (f === 'who_can_join' && field.india === 'yes' && !/\bindia/i.test(String(v.quote)) && !worldOk(v.quote)) field.india = NF;
           if ((f === 'pay' || f === 'cost_to_join') && CLIENT_SIDE.test(String(v.quote))) continue;
           if (f === 'pay') {
             const p = parsePay(v.quote);

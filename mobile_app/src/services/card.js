@@ -75,11 +75,65 @@ const passages = (text, re, k = 3) => {
     .sort((a, b) => a.i - b.i).map((x) => x.c);
 };
 
+// The reader sometimes writes the word "null" instead of leaving a slot empty (Nov 30 gate: NVIDIA
+// Auto Ontology got domain "null", which blocked every search).
+export const cleanSlot = (v) => (v == null || /^(?:null|none|n\/?a|undefined|not[_ ]found|unknown)$/i.test(String(v).trim()) ? null : v);
+
+// Find the product a post shows but never names (Nov 30 gate: Fliki, Genspark, OpenTrain, Playlist
+// Push were only on screen as their app's UI). One search with the post's own screen phrases; a
+// result counts only when its page repeats 3+ of those phrases word for word, so a look-alike site
+// is never taken. The card says the product was identified from the screen, not named.
+const DESC_WORDS = new Set('ai free tool tools app apps platform platforms website site generator video videos image images story stories voice text chat chatbot bot agent agents assistant model models frontier premium pro online web creator maker editor builder writer finder scanner planner tracker translator converter course courses tutorial guide prompt prompts plan job jobs search engine extension plugin the a an for of to and with your my best new top unidentified unknown on device clipping'.split(' '));
+const COMMON = new Set('the and for you your with this that from have will are was all can get just like more what when how use any now new free best top not but our out one two app apps tool tools here link comment follow save share video videos post reel'.split(' '));
+const screenPhrases = (ocr) => {
+  const segs = String(ocr || '').split(/[|\n•·]+/).map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  const out = [];
+  for (const s of segs) {
+    const w = s.split(' ');
+    if (w.length < 2 || w.length > 5 || !/^[A-Za-z0-9 $₹€&'.,:/+-]+$/.test(s)) continue;
+    const real = w.filter((x) => /^[A-Za-z]{3,}$/.test(x) && !COMMON.has(x.toLowerCase()));
+    if (real.length < 2) continue;
+    const k = norm(s);
+    if (!out.includes(k)) out.push(k);
+  }
+  return out;
+};
+export const findByClues = async (item, ocr, search, names = []) => {
+  // Phrases that are the names of the post's other items (the models a platform offers) are not
+  // clues: many sites list them (Nov 30: Genspark's "Claude Fable 5.2" found artificialanalysis.ai).
+  const others = names.map(norm).filter((n) => n.length >= 3);
+  const phrases = screenPhrases(ocr).filter((p) => !others.some((n) => p.includes(n) || n.includes(p)));
+  if (phrases.length < 3 || !search) return null;
+  const what = (item.promises && item.promises.what_it_does) || '';
+  const q = [item.name, what, ...phrases.slice(0, 6)].join(' ').slice(0, 300);
+  const rows = await search([q]).catch(() => []);
+  let best = null;
+  for (const r of rows || []) {
+    if (/reddit|youtube|medium\.com|linkedin|instagram|twitter|x\.com|facebook|tiktok|wikipedia/i.test(r.url || '')) continue;
+    const hay = norm([r.title, r.url, r.snippet, r.pagePreview].filter(Boolean).join(' '));
+    const hits = phrases.filter((p) => hay.includes(p));
+    if (hits.length >= 3 && (!best || hits.length > best.hits.length)) best = { url: r.url, host: host(r.url).replace(/^www\./, ''), hits };
+  }
+  return best;
+};
+
 // ---- link + code fields --------------------------------------------------------
 const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, alive: NF, maker: NF, license: NF, activity: null, what_it_does: NF, safety: [] };
   let gh = null;
-  const itemHost = PLATFORM_HOST.test(host(item.domain)) ? '' : host(item.domain);
+  item = { ...item, github_repo: cleanSlot(item.github_repo), domain: cleanSlot(item.domain) };
+  let itemHost = PLATFORM_HOST.test(host(item.domain)) ? '' : host(item.domain);
+  // A printed domain that does not load (free.theresanaiforthat.com behind a bot check): try the
+  // site's root, then fall back to the name search below.
+  if (itemHost) {
+    const root = itemHost.split('.').slice(-2).join('.');
+    let page = await readPage('https://' + itemHost, 6000);
+    if ((!page || /Target URL returned error \d+/i.test(page)) && root !== itemHost && root.split('.')[0] === key(item.name)) { page = await readPage('https://' + root, 6000); if (page && !/Target URL returned error \d+/i.test(page)) itemHost = root; else page = ''; }
+    // Still dead: the card says not found. No name search instead: the reader's name for a site it
+    // printed may be wrong (Nov 30: "Ideogram Video Generator" on free.theresanaiforthat.com found ideogram.ai).
+    if (!page || /Target URL returned error \d+/i.test(page)) { itemHost = ''; item.deadSite = true; }
+    else ctx.home = { dom: itemHost, text: page };
+  }
   const tries = [];
   if (item.github_repo && SLUG.test(item.github_repo)) tries.push(item.github_repo);
   for (const s of ctx.printedRepos || []) {
@@ -88,8 +142,11 @@ const resolveItem = async (item, ctx) => {
   }
   for (const slug of tries) { gh = await githubLookup(slug); if (gh) break; }
   // GitHub search only for posts that talk about GitHub / open source, and only on an exact name match.
-  if (!gh && ctx.githubPost && key(item.name).length >= 4 && !/huggingface/i.test(String(item.domain || ''))) {
-    const hit = (await githubSearch(item.name)).find((r) => key(r.name) === key(item.name));
+  // A site the post printed is the product: never swap it for a same-name repo (Nov 30 gate:
+  // roboapply.ai became github.com/kenny9911/RoboApply). "NVIDIA Auto Ontology" matches the repo
+  // NVIDIA/auto-ontology through owner + name.
+  if (!gh && !itemHost && ctx.githubPost && key(item.name).length >= 4 && !/huggingface/i.test(String(item.domain || ''))) {
+    const hit = (await githubSearch(item.name)).find((r) => key(r.name) === key(item.name) || key(r.full_name) === key(item.name));
     if (hit) gh = await githubLookup(hit.full_name);
   }
   // Fixed search when the reader gave no link: "<name> github" on GitHub posts, else "<name> official site".
@@ -98,7 +155,13 @@ const resolveItem = async (item, ctx) => {
   // A Hugging Face model (the post shows huggingface.co): its own page and license, not a GitHub copy.
   let hf = null;
   if (!gh && (/huggingface/i.test(ctx.postText || '') || /huggingface|hf\.co/i.test(String(item.domain || '')))) hf = await hfLookup(item.name);
-  if (!gh && !hf && !itemHost && ctx.search && ctx.searches < ctx.maxSearches) {
+  // A description instead of a name ("AI Story Video Generator") or the creator's own handle is
+  // never searched by name (Nov 30: aistory.video, nitter for @omarontape).
+  const descriptive = norm(item.name).split(' ').every((w) => DESC_WORDS.has(w) || /^\d+$/.test(w));
+  const creator = key((String(ctx.postText || '').match(/^\W*([A-Za-z0-9_.]{3,30})\s/) || [])[1]);
+  const isCreator = creator && key(item.name) === creator;
+  if (isCreator) return { out, sources: [] };
+  if (!gh && !hf && !itemHost && !item.deadSite && !item.name_unverified && !descriptive && ctx.search && ctx.searches < ctx.maxSearches) {
     ctx.searches++;
     const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
     const rows = await ctx.search([item.name + (ctx.githubPost ? ' github' : ' official site')]).catch(() => []);
@@ -111,6 +174,12 @@ const resolveItem = async (item, ctx) => {
       if (m) gh = await githubLookup(m[1]);
       else searchedSite = host(hitRow.url);
     }
+  }
+  // Not named in the post (or the name found nothing): identify it from the screen.
+  if (!gh && !hf && !itemHost && !searchedSite && !item.deadSite && (item.name_unverified || descriptive) && ctx.search && ctx.searches < ctx.maxSearches) {
+    ctx.searches++;
+    const f = await findByClues(item, ctx.ocr, ctx.search, ctx.itemNames);
+    if (f) { searchedSite = f.host; out.identified_from_screen = f.hits.slice(0, 4); }
   }
   let siteText = '';
   if (gh) {
@@ -135,7 +204,7 @@ const resolveItem = async (item, ctx) => {
   } else {
     const dom = itemHost || searchedSite;
     if (dom && dom.includes('.')) {
-      siteText = await readPage('https://' + dom, 6000);
+      siteText = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
       if (siteText && !/Target URL returned error \d+/i.test(siteText)) {
         out.official_link = 'https://' + dom + '/';
         out.alive = 'live';
@@ -196,7 +265,7 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
   const items = (card && card.items) || [];
   const githubPost = /github|open[- ]?source|repo\b/i.test(postText) || printedRepos.length > 0;
   const resolved = [];
-  const ctx = { printedRepos, githubPost, search, searches: 0, postText, maxSearches: Math.max(3, items.length) };
+  const ctx = { printedRepos, githubPost, search, searches: 0, postText, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(3, items.length * 2) };
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
   const withText = resolved.filter((r) => r.sources.length);

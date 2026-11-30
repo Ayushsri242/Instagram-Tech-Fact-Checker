@@ -8,7 +8,7 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
-import { toolVerdict, oppVerdict } from './card_verdict';
+import { toolVerdict, oppVerdict, combineVerdicts } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -707,7 +707,7 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
     const search = (qs) => TechFactChecker.gatherEvidence(qs);
     delete modelsUsed.card;
     let filled = earning
-      ? await fillOppCard(card, { ask, search })
+      ? await fillOppCard(card, { ask, search, postText })
       : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText });
     // Backup model answered: money cards keep only what code read itself.
     if (earning && /qwen/i.test(modelsUsed.card || '')) filled = keepCodeFieldsOnly(filled);
@@ -718,6 +718,7 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
     const searchNote = /blocked=[1-9]/.test(health) && !/exa=[1-9]|hits=[1-9]/.test(health)
       ? 'Web search was blocked during this check, so many facts could not be looked up. Try again later.' : null;
     return { type: card.type, verdict: v.verdict, items: v.items, fields: filled.items, motive: card.motive || 'none',
+      promises: (card.items || []).map((i) => ({ name: i.name, promises: i.promises || {}, listing: i.listing || null })),
       not_checkable: card.not_checkable || [], stats: filled.stats, search: health, search_note: searchNote,
       backup_model: /qwen/i.test(modelsUsed.card || ''), ms: Date.now() - t0 };
   } catch (e) {
@@ -891,7 +892,8 @@ const creatorKeys = (transcript, author) => {
   return [...keys].filter((k) => k.length >= 4);
 };
 // GitHub as OCR misreads it ("qithub.com"), API / docs hosts and trending-repo watermarks.
-const NOT_A_CLAIM_LABEL = /^(?:[gq][il1][tl][hn][uv][bdo]|api|docs?|developer|status|trend\w*|gittrend\w*|thegittrend\w*|\w*trending\w*)$/i;
+const NOT_A_CLAIM_LABEL = /^(?:[gq][il1][tl][hn][uv][bdo]|api|docs?|developer|status|trend\w*|gittrend\w*|thegittrend\w*|\w*trending\w*|ytopeninapp|openinapp|tinyurl|cutt|rebrand|shorturl|lnk|linkin|taplink|msha|wa|tap|linkr|campsite|snipfeed|stan|koji|komi|solo)$/i;
+// Nov 30 phone test: "ytopeninapp.co" (a YouTube open-in-app shortener) became an item.
 export const postSites = (transcript, ocrText, author = '') => {
   const lines = String(ocrText || '').split(/\n+/).filter((l) => l.trim());
   const blocks = [...lines, ...String(transcript || '').split(/(?<=[.!?])\s+/)];
@@ -3522,6 +3524,8 @@ export const analyzeReelApi = async (url) => {
 
   // The card flow, side by side with the verdict above (the screen keeps the old verdict).
   const cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
+  // Hybrid (Nov 30): card facts decide bad verdicts, the old headline check can add HYPE. Logged only.
+  if (cardResult) cardResult.hybrid = combineVerdicts(cardResult.verdict, normalized.verdict);
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
 
   await logRun({
@@ -3584,7 +3588,7 @@ export const analyzeReelApi = async (url) => {
     ),
     // The card rides inside reportJson too, so it reaches the Sheet without a script change.
     reportJson: JSON.stringify(cardResult ? { ...normalized, card: cardResult } : normalized),
-    cardVerdict: cardResult ? cardResult.verdict : '',
+    cardVerdict: cardResult ? cardResult.verdict + ' | hybrid ' + cardResult.hybrid : '',
     cardJson: cardResult ? JSON.stringify(cardResult).slice(0, 40000) : '',
     transcript,
     ocrText,
