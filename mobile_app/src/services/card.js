@@ -9,6 +9,7 @@
 import { githubLookup, githubSearch, hfLookup, readPage } from './verifiers';
 
 const NF = 'not_found';
+const MIN_STARS = 100;
 const key = (s) => String(s || '').toLowerCase().replace(/^\s*\d{1,3}\s*[.):-]\s*/, '').replace(/[^a-z0-9]/g, '');
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹]+/g, ' ').trim();
 const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -141,13 +142,18 @@ const resolveItem = async (item, ctx) => {
     if (key(repo) && (key(repo).includes(key(item.name)) || key(item.name).includes(key(repo))) && !tries.includes(s)) tries.push(s);
   }
   for (const slug of tries) { gh = await githubLookup(slug); if (gh) break; }
+  // A repo found by NAME (not printed) must be one people use: a post promoting a tool means the
+  // popular one, not a same-name tutorial or class project (Dec 1 fresh: InfinityFree hosting became
+  // a personal setup-notes repo, BulkOpen and Fireliker got 0-8 star repos; real tools had 5,000+).
+  let ghRejected = false;
+  const popular = (g) => { if (g && (g.data.stargazers_count || 0) >= MIN_STARS) return g; if (g) ghRejected = true; return null; };
   // GitHub search only for posts that talk about GitHub / open source, and only on an exact name match.
   // A site the post printed is the product: never swap it for a same-name repo (Nov 30 gate:
   // roboapply.ai became github.com/kenny9911/RoboApply). "NVIDIA Auto Ontology" matches the repo
   // NVIDIA/auto-ontology through owner + name.
   if (!gh && !itemHost && ctx.githubPost && key(item.name).length >= 4 && !/huggingface/i.test(String(item.domain || ''))) {
     const hit = (await githubSearch(item.name)).find((r) => key(r.name) === key(item.name) || key(r.full_name) === key(item.name));
-    if (hit) gh = await githubLookup(hit.full_name);
+    if (hit) gh = popular(await githubLookup(hit.full_name));
   }
   // Fixed search when the reader gave no link: "<name> github" on GitHub posts, else "<name> official site".
   // A result counts only if every word of the name is in its title or address.
@@ -161,17 +167,21 @@ const resolveItem = async (item, ctx) => {
   const creator = key((String(ctx.postText || '').match(/^\W*([A-Za-z0-9_.]{3,30})\s/) || [])[1]);
   const isCreator = creator && key(item.name) === creator;
   if (isCreator) return { out, sources: [] };
-  if (!gh && !hf && !itemHost && !item.deadSite && !item.name_unverified && !descriptive && ctx.search && ctx.searches < ctx.maxSearches) {
+  // A rejected repo means the product is probably a website: the second search asks for its site.
+  for (const suffix of ctx.githubPost ? [' github', ' official site'] : [' official site']) {
+    if (gh || hf || itemHost || searchedSite || item.deadSite || item.name_unverified || descriptive || !ctx.search || ctx.searches >= ctx.maxSearches) break;
+    if (suffix === ' official site' && ctx.githubPost && !ghRejected) break;
     ctx.searches++;
     const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
-    const rows = await ctx.search([item.name + (ctx.githubPost ? ' github' : ' official site')]).catch(() => []);
+    const rows = await ctx.search([item.name + suffix]).catch(() => []);
     const hitRow = (rows || []).find((r) => {
       const hay = norm((r.title || '') + ' ' + (r.url || ''));
-      return words.length && words.every((w) => hay.includes(w)) && !/reddit|youtube|medium\.com|linkedin|instagram|twitter|x\.com/i.test(r.url || '');
+      return words.length && words.every((w) => hay.includes(w)) && !/reddit|youtube|medium\.com|linkedin|instagram|twitter|x\.com/i.test(r.url || '')
+        && !(suffix === ' official site' && /github\.com/i.test(r.url || ''));
     });
     if (hitRow) {
       const m = String(hitRow.url).match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/);
-      if (m) gh = await githubLookup(m[1]);
+      if (m) gh = popular(await githubLookup(m[1]));
       else searchedSite = host(hitRow.url);
     }
   }
