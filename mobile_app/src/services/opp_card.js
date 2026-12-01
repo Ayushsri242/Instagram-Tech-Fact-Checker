@@ -8,7 +8,7 @@
 // yes/no question; if the answers disagree the field is not_found.
 // red_flags needs strong sources (regulator, news) and is not filled yet.
 import { readPage, checkTrustpilot } from './verifiers';
-import { cleanSlot, findByClues } from './card';
+import { brandOk, cleanSlot, findByClues, nameOnPage } from './card';
 
 const NF = 'not_found';
 const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
@@ -38,6 +38,7 @@ const KIND = {
   deadline: /\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i,
 };
 const FIELDS = Object.keys(KIND);
+const PAY_WORDS = /\bearn\w*|\bpay(?!out)\w*|\bpaid\b|incentive|reward|stipend|compensat\w*|salary|wage/i;
 const COUNTRY_WORDS = /india|worldwide|global|any country|all countries|anywhere|countr|international|united states|\bus\b|\buk\b|canada|resident|located|work authori[sz]ation/i;
 // User content (forums, community threads) is a review, never an official fact (Zazzle forum post).
 const USER_PAGE = /community\.|forum|\/t\/|\/discuss|\/questions?\/|reddit\.com|quora\.com/i;
@@ -117,7 +118,14 @@ const resolveItem = async (item, ctx) => {
       const scored = [...new Set(cands)].map((d) => ({ d, e: editDistance(d.split('.')[0], k) })).sort((a, b) => a.e - b.e);
       const limit = k.length <= 7 ? 1 : 2;
       if (scored.length && scored[0].e <= limit && !(scored[1] && scored[1].e === scored[0].e && scored[1].d.split('.')[0] !== scored[0].d.split('.')[0])) dom = scored[0].d;
-    } else if (hit) dom = host(hit.url);
+    } else if (hit) {
+      // The brand in the domain, or a homepage that names the platform in full (soundcamps.com for
+      // SoundCampaign); a course or profile site that only repeats the name in a title is dropped
+      // (Dec 1 backlog: learn.deeplearning.ai for "NVIDIA Deep Learning Institute").
+      const h = host(hit.url);
+      if (brandOk(h, item.name, GENERIC_WORDS)) dom = h;
+      else { const pg = await readPage('https://' + h, 6000); if (pg && nameOnPage(pg, item.name)) { dom = h; ctx.home = { dom: h, text: pg }; } }
+    }
   }
   // Shown but never named (Nov 30 gate: "Playlist Curator Platform", "Freelancing App"): identify
   // it from the post's screen phrases; the site must still talk about earning (check below).
@@ -512,6 +520,10 @@ export const fillOppCard = async (card, { ask, search, postText = '' } = {}) => 
             if (!p) continue; // a pay answer whose quote has no figure is not a pay answer
             // An annual salary on a gig platform is a job AT the company (Whop careers), not gig pay.
             if (['gig', 'gig_list'].includes(ctx.type) && p.max >= 20000 && (!p.unit || p.unit === 'year')) continue;
+            // A figure with no unit is pay only when the quote says it is earned, and not a minimum,
+            // threshold or affiliate rate (Dec 1: "$542/$4.1K" campaign budget, "$2 is the minimum
+            // payout", "Payout: $0.90 / cpa", "India | $80-" were all read as pay).
+            if (!p.unit && (!PAY_WORDS.test(String(v.quote)) || /minimum|threshold|\bcpa\b|\bcpc\b|payout range/i.test(String(v.quote)))) continue;
             Object.assign(field, p);
           }
           r.out[f] = field;

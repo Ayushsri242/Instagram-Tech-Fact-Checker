@@ -20,6 +20,10 @@ const PLATFORM_HOST = /^(?:www\.)?(?:github\.com|github\.io|huggingface\.co|hf\.
 // A documented free local option turns "needs a paid key" into free (CrewAI, Promptfoo, OpenMAIC).
 const LOCAL_OK = /\bollama\b|lm studio|llama\.cpp|\bvllm\b|local (?:llms?|models?)|run(?:s)? (?:it )?locally|self-hosted models?|open-weight models?/i;
 const COST_WORDS = /no api key|without an api key|ollama|lm studio|local model|runs locally|free|\$|₹|€|price|pricing|plan|subscription|credit|api key|api_key|token|paid|pay|cost|licen[cs]e|open[- ]?source|trial|billing|account/i;
+// A free way to use the product (a plan, tier, credits, $0), not a time-limited trial.
+const FREE_TIER = /\bfree (?:plan|tier|version|account|forever|credits?|usage|hours?|gpu)\b|(?:get|getting) started (?:for )?free|start (?:for )?free|sign up (?:for )?free|\bfree to (?:start|use|get started)\b|\$0(?:\.00)?(?![.\d])|\$\s?\d+\s*(?:\/|per)\s*month (?:of )?free|\bfree\s*[-–—:]\s*\$?0\b|try (?:it )?for free|use (?:it )?for free|\bfree\b(?! trial)[^.]{0,15}\bcredits?\b/i;
+const NO_FREE = /\bno free\b|\bnot free\b|isn'?t free|subscription (?:is )?required|requires? (?:a |an )?(?:paid|subscription|plan|purchase|license)|paid (?:plan|subscription|account|license) (?:is )?required|plans? start(?:s|ing)? at|starting at \$|from \$\s?\d|\$\s?\d+(?:\.\d+)?\s*(?:\/|per)\s*(?:mo\b|month|year|yr\b|user|seat)|billed (?:monthly|annually|yearly)|one-time (?:payment|purchase)|purchase (?:a )?licen[cs]e|paid only/i;
+const PLAN_NAME =/\b(?:pro|max|plus|premium|ultra|business|team|enterprise)\b|\+/i;
 const NEEDS_WORDS = /gpu|vram|\bram\b|\d\s?gb|cpu|cuda|nvidia|apple silicon|windows|mac|linux|android|ios|docker|python|node|requir|install|key|account|browser|chrome/i;
 
 // Safety flags a source shows (decision 10.4: never guessed).
@@ -118,6 +122,49 @@ export const findByClues = async (item, ocr, search, names = []) => {
   return best;
 };
 
+// Topic words of an item: the post's own description of it, minus its name and generic words.
+const topicWords = (item) => {
+  const nameW = new Set(norm(item.name).split(' '));
+  const what = String((item.promises && item.promises.what_it_does) || '');
+  return [...new Set(norm(what).split(' '))].filter((w) => w.length >= 4 && /^[a-z]+$/.test(w) && !nameW.has(w) && !DESC_WORDS.has(w) && !COMMON.has(w));
+};
+// Printed in the post, or on topic (5-letter stems, so "notebooks" matches "notebook").
+// No description to compare: kept as before.
+// The domain IS the brand: a label equals the name or starts it (kaggle.com for "Kaggle Notebooks",
+// lightning.ai for "Lightning AI Studio", colab.research.google.com for "Google Colab"). A label that
+// only CONTAINS a name word is not (tiber.ai for "Intel Tiber AI Cloud", tryshed.com for "Shed").
+export const ownBrand = (dom, name) => {
+  const k = key(name);
+  const labels = String(dom || '').toLowerCase().replace(/^www\./, '').split('.').slice(0, -1).map((l) => l.replace(/[^a-z0-9]/g, ''));
+  return k.length >= 3 && labels.some((l) => l === k || (l.length >= 4 && k.startsWith(l)));
+};
+export const guessedOk = (dom, page, item, postText) => {
+  if (String(postText || '').toLowerCase().includes(String(dom).toLowerCase().replace(/^www\./, ''))) return true;
+  if (ownBrand(dom, item.name)) return true;
+  // Only the same-name pattern is checked: a domain sharing no name word is the maker the reader
+  // named (anthropic.com for "Claude Fable 5.2"), not a look-alike.
+  if (!brandOk(dom, item.name)) return true;
+  const words = topicWords(item);
+  if (!words.length) return true;
+  const t = norm(page);
+  // One word can match by chance (tiber.ai: "compliant hardware commerce"), so 3+ words need 2.
+  const need = words.length >= 3 ? 2 : 1;
+  return words.filter((w) => t.includes(w.slice(0, 5))).length >= need;
+};
+// A maker's own homepage names its product in full (anthropic.com: "Claude Fable 5.2"); a profile or
+// course site whose search title repeats the name does not (tracxn.com, learn.deeplearning.ai).
+export const nameOnPage = (page, name) => key(name).length >= 4 && key(page).includes(key(name));
+// A site found by NAME search must carry the brand in its domain: a profile or course site whose
+// title repeats the name is someone else's page (Dec 1 backlog: "MBA Chai Wala" -> tracxn.com, a
+// VC database; "NVIDIA Deep Learning Institute" -> learn.deeplearning.ai, a different company).
+export const brandOk = (dom, name, extraGeneric = new Set()) => {
+  const h = String(dom || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+  const hk = h.replace(/\./g, '');
+  const words = norm(name).split(' ').filter((w) => w.length >= 3 && !DESC_WORDS.has(w) && !COMMON.has(w) && !extraGeneric.has(w));
+  if (!words.length) return hk.includes(key(name)) || key(name).includes(h.split('.').slice(-2, -1)[0] || '#');
+  return words.some((w) => hk.includes(w)) || hk.includes(key(name));
+};
+
 // ---- link + code fields --------------------------------------------------------
 const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, alive: NF, maker: NF, license: NF, activity: null, what_it_does: NF, safety: [] };
@@ -133,6 +180,11 @@ const resolveItem = async (item, ctx) => {
     // Still dead: the card says not found. No name search instead: the reader's name for a site it
     // printed may be wrong (Nov 30: "Ideogram Video Generator" on free.theresanaiforthat.com found ideogram.ai).
     if (!page || /Target URL returned error \d+/i.test(page)) { itemHost = ''; item.deadSite = true; }
+    // A domain the reader GUESSED (not in the post) must be about what the post says the item does:
+    // a same-name company never is (Dec 1: "Intel Tiber AI Cloud" -> tiber.ai, a compliance firm,
+    // for "Free Jupyter notebooks on Intel AI hardware"). Name words do not count. Off topic: the
+    // site is dropped and the name search runs instead.
+    else if (!guessedOk(itemHost, page, item, ctx.postText)) itemHost = '';
     else ctx.home = { dom: itemHost, text: page };
   }
   const tries = [];
@@ -215,6 +267,11 @@ const resolveItem = async (item, ctx) => {
     const dom = itemHost || searchedSite;
     if (dom && dom.includes('.')) {
       siteText = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
+      // A name-search hit must carry the brand and be on topic (Dec 1 backlog: "Shed" -> tryshed.com,
+      // a weight-loss clinic, for "Talk to your agents from your phone"). Screen-clue hits already
+      // matched 3+ exact phrases, so only the name-search ones are checked.
+      if (dom === searchedSite && !out.identified_from_screen && siteText
+        && !(brandOk(dom, item.name) ? guessedOk(dom, siteText, item, '') : nameOnPage(siteText, item.name))) siteText = '';
       if (siteText && !/Target URL returned error \d+/i.test(siteText)) {
         out.official_link = 'https://' + dom + '/';
         out.alive = 'live';
@@ -240,8 +297,17 @@ const resolveItem = async (item, ctx) => {
   }
   if (siteText) {
     sources.push({ url: out.official_link, text: siteText });
-    const p = await readPage(out.official_link + 'pricing', 5000);
+    // The whole pricing page: the free plan is often below the paid ones (Dec 1: Modal's
+    // "$30 / month free credits" was past the first 5,000 characters).
+    const p = await readPage(out.official_link + 'pricing', 25000);
     if (p && !/Target URL returned error \d+/i.test(p) && /pric|plan|free|\$/i.test(p)) sources.push({ url: out.official_link + 'pricing', text: p });
+    // A web app's own subdomain (app.ashna.ai) is a login screen; the product's plans are on the
+    // main site (Dec 1: ashna.ai says "Get started for free", app.ashna.ai never does).
+    const sub = String(out.official_link).match(/^https:\/\/(?:app|my|dashboard|console|studio|platform|chat)\.([^/]+)\//);
+    if (sub) {
+      const main = await readPage('https://' + sub[1], 8000);
+      if (main && !/Target URL returned error \d+/i.test(main)) sources.push({ url: 'https://' + sub[1] + '/', text: main });
+    }
   }
   return { out, sources };
 };
@@ -351,6 +417,24 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
         });
       }
     }
+  }
+  // "paid" means "no free use", a negative fact, so it needs ALL the item's pages to agree. The model
+  // only saw a few passages; a free plan or free credits anywhere on its own pages make it free_tier
+  // (Dec 1: Ashna "Get started for free", Modal "$30 / month free credits", Claude's Free plan were all
+  // called paid from a "pay for compute" or credit-pack line).
+  for (const r of resolved) {
+    // An item that IS a paid plan ("Claude Pro+Max", "Grok Premium") stays paid: the product's free
+    // plan is not that plan.
+    if (r.out.cost.value !== 'paid' || PLAN_NAME.test(r.out.name)) continue;
+    for (const s of r.sources) {
+      const text = String(s.text || '').replace(/\s+/g, ' ');
+      const m = text.match(FREE_TIER);
+      if (m) { r.out.cost = { value: 'free_tier', detail: 'free plan or free credits; paid plans exist', source: s.url, quote: sentenceAround(text, m.index), basis: 'code', model_said: 'paid' }; break; }
+    }
+    // Still "paid": its quote must SAY there is no free use (a price per month, "subscription
+    // required"). "Pay only for what you use" or a credit pack only shows a paid option exists
+    // (Dec 1: all 3 "paid" answers on gate + fresh were such quotes, and all 3 were wrong).
+    if (r.out.cost.value === 'paid' && !NO_FREE.test(String(r.out.cost.quote || ''))) r.out.cost = { value: NF, disagreed: 'paid without a no-free quote', model_quote: r.out.cost.quote };
   }
   // An OSI open-source license is itself a source for "free to use" when the docs name no
   // paid plan or paid key (the model found nothing either way).
