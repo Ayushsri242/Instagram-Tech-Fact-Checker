@@ -346,6 +346,9 @@ const PICK = {
   deadline: /deadline|last date|until|closes on|apply by/gi,
 };
 const CLIENT_PAGE = /pricing|client-help|for-business|enterprise|\/blog|\/about|careers\/?$|case-stud|\/plans?\b/i;
+// Dec 2: Uber, Whop, Whatnot and Etsy job ads leaked employee schedules into gig cards.
+// A career URL counts only when the reel supplied it as this item's exact listing.
+const EMPLOYEE_JOB_PAGE = /\/(?:careers|career)\/(?:list|jobs?|roles?|search)(?:\/|\?|#|$)|\/(?:careers|career)\/[^/?#]+\/|\/jobs?\/(?:search|roles?|view)(?:\/|\?|#|$)/i;
 const chunksOf = (text) => {
   const t = String(text || '').replace(/\s+/g, ' ');
   const out = [];
@@ -389,7 +392,9 @@ const worldOk = (quote) => ELIGIBLE.test(String(quote)) && !MARKETING.test(Strin
 const WORLDWIDE = /\b(?:worldwide|from around the world|anywhere in the world|any country|all countries|globally|across the globe|in over \d+ countries|from \d+\+? countries)\b/i;
 const INDIA_OK = /\bindia\b/i;
 const INDIA_NO = /(?:not (?:available|open|accepting)[^.]{0,30}\bindia\b|\bexclud\w*[^.]{0,30}\bindia\b|\bonly (?:open |available )?(?:to|for|in) (?:residents of |people in |participants in )?(?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada|australia)\b|must (?:reside|live|be located|be a resident) in (?:the )?(?:us|u\.s\.|united states|usa|uk|united kingdom|canada)\b)/i;
-const MIN_AGE = /(?:at least|minimum age(?: of| is)?|must be(?: at least)?|aged?|over the age of)\s*(1[3-9]|2[01])\b|\b(1[3-9]|2[01])\s*(?:\+|years? (?:of age )?(?:or|and) (?:older|above|over))/i;
+// Dec 2: GoFractional, Rev and Userbrain read "Image 13" as age 13.
+// Require a word boundary so "age" cannot match inside image/page/stage.
+const MIN_AGE = /\b(?:at least|minimum age(?: of| is)?|must be(?: at least)?|aged?|over the age of)\s*(1[3-9]|2[01])\b|\b(1[3-9]|2[01])\s*(?:\+|years? (?:of age )?(?:or|and) (?:older|above|over))/i;
 const PRODUCTS = /\b(?:free (?:full-size )?product samples?|product samples?|bzzkits?|free samples? (?:of|from) (?:[\w'-]+,? ){0,3}(?:brands?|products?)|keep the products? (?:you|to) (?:test|try|review))\b/i;
 // Blocking requirements (labels: a catch the post leaves out that stops a normal viewer).
 // Unpaid qualification tests are normal for this work and are not listed.
@@ -451,7 +456,9 @@ const codeFields = (r) => {
   else if (india && /eligib|join|apply|participa|resident|located|open to|available in/i.test(india.quote) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
 
   // Requirements from the listing page when there is one (it describes THIS job), else worker pages.
-  const reqSrc = src.some((x) => x.listing) ? src.filter((x) => x.listing) : src;
+  const reqSrc = src.some((x) => x.listing)
+    ? src.filter((x) => x.listing)
+    : src.filter((x) => !EMPLOYEE_JOB_PAGE.test(x.url));
   o.requirements = [];
   for (const [cat, re] of Object.entries(REQ_CATS)) {
     const h = firstHit(reqSrc, re);
