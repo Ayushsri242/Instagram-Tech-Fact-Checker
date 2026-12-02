@@ -43,7 +43,8 @@ const COUNTRY_WORDS = /india|worldwide|global|any country|all countries|anywhere
 // User content (forums, community threads) is a review, never an official fact (Zazzle forum post).
 const USER_PAGE = /community\.|forum|\/t\/|\/discuss|\/questions?\/|reddit\.com|quora\.com/i;
 // A searched site for an earning platform must talk about earning ("Reps App" found a different app).
-const EARN_WORDS = /earn|get paid|paid|payout|rewards?|cash|money|income|creators?|gigs?|tasks?|prizes?|contest|freelanc\w*|contributors?|hiring|jobs?\b/i;
+// Whole words only: "earn" inside "learns" and "cash flow" let a healthcare site (axora.ai) pass.
+const EARN_WORDS = /\bearn\w*|\bget paid\b|\bpaid\b|\bpayouts?\b|\brewards?\b|\bcash\b(?! ?flow)|\bmoney\b|\bincome\b|\bcreators?\b|\bgigs?\b|\btasks?\b|\bprizes?\b|\bcontests?\b|\bfreelanc\w*|\bcontributors?\b|\bhiring\b|\bjobs?\b/i;
 // What clients or customers pay the platform is not worker pay (Scribie, OpenTrain's contract fee).
 const CLIENT_SIDE = /client|customer|for business|businesses|enterprise|hire (?:an?|top|our)|hiring cost|pricing|price per|contract initiation|you will pay|per seat|subscription|plans? start|talent fee|platform fee|median \$/i;
 

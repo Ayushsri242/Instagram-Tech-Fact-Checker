@@ -28,9 +28,14 @@ const NEEDS_WORDS = /gpu|vram|\bram\b|\d\s?gb|cpu|cuda|nvidia|apple silicon|wind
 
 // Safety flags a source shows (decision 10.4: never guessed).
 const SAFETY_TERMS = [
-  [/\bunofficial\b|not affiliated|not endorsed/i, 'the README says it is unofficial / not affiliated'],
-  [/(?:get|be|result in|risk(?:s)?(?: of)?)[^.]{0,30}\bban(?:ned)?\b|account[^.]{0,30}(?:suspend|restrict|ban)/i, 'the README warns of account bans or restrictions'],
-  [/against[^.]{0,25}terms of service|violat[^.]{0,25}terms|\bToS\b/i, 'the README mentions terms-of-service risk'],
+  // Only when the sentence is about THIS project (not forks, copies, tokens or other listings).
+  [/\bunofficial\b|not affiliated|not endorsed|not associated/i, 'the README says it is unofficial / not affiliated',
+    (s) => /\b(?:this|our) (?:is |project|repo\w*|tool|app\w*|extension|client|library|plugin|skill|software|package|bot|api|wrapper|site|service)|\b(?:we|i) (?:am|are) not\b|^\s*(?:[A-Z][\w.-]*\s){0,3}is (?:an? )?(?:unofficial|not (?:affiliated|endorsed|associated))/i.test(s)
+      && !/\b(?:forks?|copies|copy|tokens?|coins?|listings?|rewrites?|redistributions?|imperson|scam)/i.test(s)],
+  // A warning, not a FAQ question ("Will it get me banned? No.") or a feature ("detect bans").
+  [/(?:get|be|result in|risk(?:s)?(?: of)?)[^.]{0,30}\bban(?:ned)?\b|account[^.]{0,30}(?:suspend|restrict|ban)/i, 'the README warns of account bans or restrictions',
+    (s) => !/\?/.test(s) && !/\b(?:detect|prevent|avoid|protect|reduc|without|never)\w*/i.test(s)],
+  [/against[^.]{0,25}terms of service|violat[^.]{0,25}terms|\bToS\b/i, 'the README mentions terms-of-service risk', () => true],
 ];
 // License file text -> an id (GitHub says NOASSERTION for these).
 const OSI = /^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|MPL-2\.0|GPL-[23]\.0|LGPL-[23]\.[01]|AGPL-3\.0|Unlicense|0BSD|other_osi)/;
@@ -62,9 +67,13 @@ const safetyFlags = (gh, readme) => {
   if (d && !d.license) out.push({ flag: 'no license file', source: d.html_url });
   const text = String(readme || '').replace(/\s+/g, ' ');
   if (/\.apk\b/i.test(text)) out.push({ flag: 'installs an APK outside the Play Store', source: d && d.html_url, quote: sentenceAround(text, text.search(/\.apk\b/i)) });
-  for (const [re, flag] of SAFETY_TERMS) {
-    const i = text.search(re);
-    if (i !== -1) out.push({ flag, source: d && d.html_url, quote: sentenceAround(text, i) });
+  for (const [re, flag, aboutThis] of SAFETY_TERMS) {
+    const g = new RegExp(re.source, 'gi');
+    let m;
+    while ((m = g.exec(text))) {
+      const quote = sentenceAround(text, m.index);
+      if (aboutThis(quote)) { out.push({ flag, source: d && d.html_url, quote }); break; }
+    }
   }
   return out;
 };
