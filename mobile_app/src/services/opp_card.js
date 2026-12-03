@@ -14,6 +14,13 @@ const NF = 'not_found';
 const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹€£]+/g, ' ').trim();
 const host = (u) => ((String(u || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || [])[1] || '').replace(/^www\./, '');
+// Dec 3: resolve a named offer by role/title, not by overlapping generic job words.
+const matchesListingTitle = (listing, row) => {
+  const title = norm(listing);
+  const path = String(row.url || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
+  const titles = String(row.title || '').split(/\s+[-–—|]\s+|\|/);
+  return Boolean(title && [...titles, ...path.split('/')].some((value) => norm(value) === title));
+};
 const editDistance = (a, b) => {
   const m = a.length, n = b.length;
   if (Math.abs(m - n) > 2) return 9;
@@ -153,9 +160,10 @@ const resolveItem = async (item, ctx) => {
     if (item.listing && ctx.search && ctx.searches < ctx.maxSearches) {
       ctx.searches++;
       const rows = await ctx.search([item.listing + ' ||exa:domains=' + dom]).catch(() => []);
-      const words = norm(item.listing).split(' ').filter((w) => w.length >= 4);
-      const hit = (rows || []).filter((x) => host(x.url).endsWith(dom.split('.').slice(-2).join('.')))
-        .find((x) => { const h = norm((x.title || '') + ' ' + (x.pagePreview || '').slice(0, 600)); return words.filter((w) => h.includes(w)).length >= Math.ceil(words.length * 0.6); });
+      const hit = (rows || []).find((x) => {
+        const h = host(x.url);
+        return (h === dom || h.endsWith('.' + dom)) && matchesListingTitle(item.listing, x);
+      });
       if (hit) {
         // The full page: search previews stop at 2,500 characters, before the pay section.
         const full = await readPage(hit.url, 10000);
@@ -426,6 +434,7 @@ const firstHit = (sources, re) => {
 const codeFields = (r) => {
   // The listing page first, then the platform's worker pages; client pages never count.
   const src = r.sources.filter((s) => !CLIENT_PAGE.test(s.url));
+  const offerSrc = r.listing ? src.filter((s) => s.listing) : src;
   const o = r.out;
   const code = (field, value, hit, extra = {}) => { o[field] = { value, source: hit.url, quote: hit.quote, basis: 'code', ...extra }; };
 
@@ -446,9 +455,9 @@ const codeFields = (r) => {
   else if (cash) code('pays_in', 'cash', cash);
   else if (gift) code('pays_in', 'gift_cards', gift);
 
-  const no = firstHit(src, INDIA_NO);
-  const india = firstHit(src, INDIA_OK);
-  const world = firstHit(src, WORLDWIDE);
+  const no = firstHit(offerSrc, INDIA_NO);
+  const india = firstHit(offerSrc, INDIA_OK);
+  const world = firstHit(offerSrc, WORLDWIDE);
   const keepValue = o.who_can_join.value !== NF ? o.who_can_join.value : null;
   if (no) code('who_can_join', keepValue || no.quote.slice(0, 80), no, { india: 'no' });
   else if (world && worldOk(world.quote)) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
@@ -456,7 +465,7 @@ const codeFields = (r) => {
   else if (india && /eligib|join|apply|participa|resident|located|open to|available in/i.test(india.quote) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
 
   // Requirements from the listing page when there is one (it describes THIS job), else worker pages.
-  const reqSrc = src.some((x) => x.listing)
+  const reqSrc = r.listing || src.some((x) => x.listing)
     ? src.filter((x) => x.listing)
     : src.filter((x) => !EMPLOYEE_JOB_PAGE.test(x.url));
   o.requirements = [];
@@ -465,7 +474,7 @@ const codeFields = (r) => {
     if (h) o.requirements.push({ category: cat, what: h.m[0], source: h.url, quote: h.quote, basis: 'code' });
   }
 
-  const age = firstHit(src, MIN_AGE);
+  const age = firstHit(offerSrc, MIN_AGE);
   if (age) o.min_age = { value: Number(age.m[1] || age.m[2]), source: age.url, quote: age.quote, basis: 'code' };
 
   const fee = firstHit(src, FEE_JOIN);
@@ -515,7 +524,9 @@ export const fillOppCard = async (card, { ask, search, postText = '' } = {}) => 
         for (const f of FIELDS) {
           const v = a[f] || {};
           if (!v.value || v.value === NF) continue;
-          const src = quoteSource(r, v.quote, KIND[f]);
+          const needsListing = r.listing && ['pay', 'open_now', 'who_can_join', 'deadline'].includes(f);
+          const evidence = needsListing ? { sources: r.sources.filter((s) => s.listing) } : r;
+          const src = quoteSource(evidence, v.quote, KIND[f]);
           if (!src) continue;
           const field = { value: String(v.value), source: src, quote: v.quote };
           // India needs a quote about countries; "Applications are rolling" is not one (Anthropic Fellows).

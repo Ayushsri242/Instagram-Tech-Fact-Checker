@@ -218,7 +218,33 @@ export const oppVerdict = (readerCard, filled, ctx = {}) => {
     const f = ((filled && filled.items) || [])[i] || {};
     return { name: f.name || r.name, ...oppItemVerdict(r, f, c) };
   });
-  return { verdict: postVerdict(items), items };
+  const verdict = postVerdict(items);
+  // Dec 3: Whandy's live homepage did not establish the work described in the reel.
+  const uncheckedOffer = verdict === 'TRUE' && readerCard?.type === 'gig_list' && items.some((item) =>
+    !item.reasons.some((reason) => reason.field !== 'exists' && reason.verdict === 'TRUE'));
+  return { verdict: uncheckedOffer ? 'UNVERIFIED' : verdict, items, ...(uncheckedOffer ? { uncheckedOffer } : {}) };
+};
+
+// Dec 3: jcode's cost check passed while the benchmark was contested in the headline check.
+// A headline check can withhold a clean card verdict, without assigning a negative verdict.
+export const guardCardHeadline = (card, checks) => {
+  if (!card) return card;
+  const unresolved = (checks || []).filter((c) => c && c.main !== false && c.status !== 'supported');
+  return card.verdict === 'TRUE' && unresolved.length
+    ? { ...card, verdict: 'UNVERIFIED', uncheckedHeadline: unresolved.map((c) => c.claim) }
+    : card;
+};
+
+const listingKey = (url) => {
+  const m = String(url || '').match(/^https?:\/\/(?:www\.)?([^/?#]+)(\/[^?#]*)?(\?[^#]*)?/i);
+  return m ? m[1].toLowerCase() + (m[2] || '').replace(/\/+$/, '') + (m[3] || '') : '';
+};
+
+// Dec 3: Headline's internship was contradicted using a different employer's job ad.
+// With an exact role in scope, only a source for that resolved offer can settle it.
+export const matchesOfferSource = (listingUrl, sourceUrl) => {
+  const key = listingKey(listingUrl);
+  return Boolean(key && key === listingKey(sourceUrl));
 };
 
 // Hybrid (Nov 30 gate audit): the card checks each named tool/site, the old flow checks the
@@ -229,9 +255,9 @@ const OPEN = (v) => !v || v === 'UNVERIFIED' || v === 'CANNOT_TELL' || v === '-'
 // facts can make a reel MISLEADING / FAKE; the old flow's headline judgment can raise it to HYPE at
 // most (Nov 30 gate: its MISLEADING on Fliki and Genspark reels were honest reels).
 const BAD = (v) => v === 'MISLEADING' || v === 'FAKE';
-export const combineVerdicts = (cardV, oldV) => {
+export const combineVerdicts = (cardV, oldV, blockTrue = false) => {
   const o = OPEN(oldV) ? null : BAD(oldV) ? 'HYPE' : oldV;
-  if (OPEN(cardV)) return o || 'UNVERIFIED';
+  if (OPEN(cardV)) return !o || (blockTrue && o === 'TRUE') ? 'UNVERIFIED' : o;
   if (BAD(cardV) || !o) return cardV;
   return o === 'HYPE' ? worst([cardV, 'HYPE']) : cardV;
 };

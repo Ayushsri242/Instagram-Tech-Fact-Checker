@@ -8,7 +8,7 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
-import { toolVerdict, oppVerdict, combineVerdicts } from './card_verdict';
+import { toolVerdict, oppVerdict, combineVerdicts, guardCardHeadline, matchesOfferSource } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -718,6 +718,7 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
     const searchNote = /blocked=[1-9]/.test(health) && !/exa=[1-9]|hits=[1-9]/.test(health)
       ? 'Web search was blocked during this check, so many facts could not be looked up. Try again later.' : null;
     return { type: card.type, verdict: v.verdict, items: v.items, fields: filled.items, motive: card.motive || 'none',
+      ...(v.uncheckedOffer ? { uncheckedOffer: true } : {}),
       promises: (card.items || []).map((i) => ({ name: i.name, promises: i.promises || {}, listing: i.listing || null })),
       not_checkable: card.not_checkable || [], stats: filled.stats, search: health, search_note: searchNote,
       backup_model: /qwen/i.test(modelsUsed.card || ''), ms: Date.now() - t0 };
@@ -1040,6 +1041,7 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     '3. Generate precise DuckDuckGo search queries. For developer tools, query "owner/repo github". For money-making, freelancing, or software sites, you MUST include terms like "reviews", "scam", or "reddit" (e.g. "Alignerr.com reviews scam reddit") to find truth.',
     '4. Audio transcription often misspells names (e.g. hearing "Zev" when the screen says "Zed"). ALWAYS trust the exact spelling shown in the On-Screen Text over the audio.',
     '5. Every number the post states is its OWN claim in claimed_features, kept with its exact figure and what it applies to - pay rates ("$5 to $20 per music review on Music Xray"), prices, speeds, sizes, counts, percentages. Never merge several figures into one line: each one is checked separately.',
+    'Put the headline claims first. Preserve scope such as "in its own benchmark", "per additional session", "up to", and "when self-hosted". Keep general project availability separate from a guarantee of assignments to each person. Do not turn a joke or a subjective comparison into a literal replacement claim. Keep concrete claims around it.',
     '6. Only list tools the post is ABOUT or tells the viewer to use. Ignore apps that merely appear in the background (dock, menu bar, editor sidebars, recent-folder lists) and garbled OCR fragments that are not real names.',
     '7. If the post is a numbered list ("22 NLP techniques", "Top 10 repos"), return EVERY numbered item in tools - techniques and concepts included, not only installable tools - in the post\'s order, with its number in the name ("1. Text Normalisation"). Do not stop early.',
     '8. Keep the answer compact: leave out any field you would set to null, and keep each tool\'s "claim" to one short sentence (under 15 words). Long lists must still be complete.',
@@ -1908,6 +1910,7 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
     ].join('\n')).join('\n\n');
     const prompt = [
       'Check each claim from a social media tech post ONLY against the passages listed under it. Your own memory is older than the post: never use it.',
+      'A quote must address the same entity, specific offer, audience, time and conditions as the claim. A different employer, job or benchmark cannot settle it. A creator or vendor benchmark is evidence for that benchmark only.',
       'Post subject: ' + ((claimsData && claimsData.tech_name) || names || 'unknown') + (post.money ? ' (money / side-hustle post: the question is whether the pay and payout claims hold)' : ''),
       '',
       body,
@@ -2371,6 +2374,7 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
     return false;
   };
   const sources = opts.sources || rows;
+  const offerSource = (url) => !opts.exactOffer || matchesOfferSource(opts.exactOffer.url, url);
   // The source a quote really came from: { url } for a page, { url: null } for
   // the post. null = not found anywhere.
   const proven = (proof) => {
@@ -2405,30 +2409,36 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
   // counts as not_found. FAKE (scam, dead link) stays with the model when its
   // basis is quoted: that is a fact about the thing, not about one claim.
   if (report.claimChecks && report.claimChecks.length) {
+    let wrongOfferSources = 0;
     const checks = report.claimChecks.map((c) => {
       const status = ['supported', 'contradicted', 'exaggerated'].includes(c && c.status) ? c.status : 'not_found';
       // A per-claim answer was already checked against its passage (cleaned
       // text: a quote across a markdown link would fail the raw-page test).
-      const ok = status !== 'not_found' && (c.verified || proven({ source: c.source, quote: c.quote }));
+      const proof = status === 'not_found' ? null : c.verified && c.quote ? { url: c.url } : proven({ source: c.source, quote: c.quote });
+      const ok = proof && offerSource(proof.url);
+      if (proof && !ok) wrongOfferSources++;
       // Source and quote kept so a test run shows WHY a claim was judged (Nov 25).
       // Money: a "contradicted" pay claim is re-graded by its numbers (payGapStatus).
       const graded = ok && opts.money && status === 'contradicted' && PAY_CLAIM.test(c.claim || '') ? (payGapStatus(c.claim, c.quote) || status) : status;
       if (graded !== status) notes.push(`Pay gap re-graded ${status} -> ${graded}: "${cleanLine(c.claim)}" vs "${c.quote}"`);
-      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: c.url } : {}) };
+      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}) };
     });
+    if (wrongOfferSources) notes.push(`Discarded ${wrongOfferSources} claim checks without a quote from the matching listing.`);
     const main = checks.filter((c) => c.main);
     const side = checks.filter((c) => !c.main);
     const any = (list, s) => list.some((c) => c.status === s);
     let v;
     // Nov 22: FAKE stands only when no main claim holds - complaints about one
     // of three platforms made a list of real sites FAKE.
-    if (report.verdict === 'FAKE' && proven(report.verdictProof) && !any(main, 'supported')) v = 'FAKE';
+    const verdictProof = proven(report.verdictProof);
+    if (report.verdict === 'FAKE' && verdictProof && offerSource(verdictProof.url) && !any(main, 'supported')) v = 'FAKE';
     // Money post listing several platforms (Nov 27, the user's rule): the worst
     // platform decides - one "not paid" (BzzAgent) is no longer outvoted by the
     // sites that do pay. Offline on 11 money posts: safety 83% -> 89%, no
     // honest post called bad.
     else if (opts.perPlatform) {
-      v = any(main, 'contradicted') ? 'MISLEADING' : any(main, 'exaggerated') ? 'HYPE' : any(main, 'supported') ? 'TRUE' : 'UNVERIFIED';
+      v = any(main, 'contradicted') ? 'MISLEADING' : any(main, 'exaggerated') ? 'HYPE'
+        : any(main, 'supported') && !any(main, 'not_found') ? 'TRUE' : 'UNVERIFIED';
     }
     // Nov 22: one contradicted main claim among more that hold is a partly
     // true post, not a misleading one (3 dev posts; offline 15 -> 17 exact,
@@ -2444,6 +2454,7 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
     else if (!any(main, 'supported') && !any(main, 'exaggerated')) v = 'UNVERIFIED';
     else if (any(main, 'exaggerated')) v = 'HYPE';
     else if (any(side, 'contradicted') || any(side, 'exaggerated')) v = 'PARTIALLY_TRUE';
+    else if (any(main, 'not_found')) v = 'UNVERIFIED';
     // Nov 19: a 'quoted caveat -> PARTIALLY_TRUE' rule was tried and removed:
     // 3x on 25 dev posts it scored 6 exact (8 TRUE posts became PT).
     else v = 'TRUE';
@@ -2452,9 +2463,11 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
     report.verdictModel = report.verdict;
     report.verdict = v;
     report.claimChecks = checks;
+    if (v === 'UNVERIFIED' && wrongOfferSources) report.factualReality = 'The claims could not be confirmed for the specific listing shown in the reel.';
   }
   // A FAKE or MISLEADING must rest on words someone actually wrote.
-  const basisAt = proven(report.verdictProof);
+  const basis = proven(report.verdictProof);
+  const basisAt = basis && offerSource(basis.url) ? basis : null;
   if ((report.verdict === 'FAKE' || report.verdict === 'MISLEADING') && !basisAt && !report.verdictModel) {
     notes.push(`${report.verdict} -> UNVERIFIED: the verdict's quote (${report.verdictProof ? '"' + report.verdictProof.quote + '"' : 'none'}) is in no source.`);
     report.verdict = 'UNVERIFIED';
@@ -3435,12 +3448,23 @@ export const analyzeReelApi = async (url) => {
     }
   }
   const verdictRaw = report.verdict;
+  // Check the offer before normalizing the old result so both paths can use its exact listing.
+  let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
+  const cardReaderItems = claimsData.card?.items || [];
+  const exactOffer = cardResult?.type === 'opportunity' && cardReaderItems.length === 1 && cardReaderItems[0].listing
+    ? { url: cardResult.fields?.[0]?.listing_page } : null;
   const normalized = normalizeReport(report, evidence, {
     money, news, list: listPost,
     perPlatform,
     sources: kept,
     postText: [media.caption, ocrText, transcript].join(' '),
+    exactOffer,
   });
+  // The legacy screen also must not show TRUE when a listed gig offer is unchecked.
+  if (normalized.verdict === 'TRUE' && cardResult?.uncheckedOffer) {
+    normalized.verdict = 'UNVERIFIED';
+    normalized.__rules = [...(normalized.__rules || []), 'At least one listed gig offer had no verified details.'];
+  }
   normalized.confidence = deriveConfidence({
     // A list of platforms has no single subject to confirm - not a weakness.
     // A list post ("22 NLP techniques", "top 5 recruiters") has no single
@@ -3523,9 +3547,9 @@ export const analyzeReelApi = async (url) => {
     'Unidentified';
 
   // The card flow, side by side with the verdict above (the screen keeps the old verdict).
-  const cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
+  cardResult = guardCardHeadline(cardResult, normalized.claimChecks);
   // Hybrid (Nov 30): card facts decide bad verdicts, the old headline check can add HYPE. Logged only.
-  if (cardResult) cardResult.hybrid = combineVerdicts(cardResult.verdict, normalized.verdict);
+  if (cardResult) cardResult.hybrid = combineVerdicts(cardResult.verdict, normalized.verdict, Boolean(cardResult.uncheckedOffer || cardResult.uncheckedHeadline));
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
 
   await logRun({
