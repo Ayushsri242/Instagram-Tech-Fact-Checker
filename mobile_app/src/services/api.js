@@ -8,7 +8,7 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
-import { toolVerdict, oppVerdict, combineVerdicts, guardCardHeadline, matchesOfferSource } from './card_verdict';
+import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -1045,10 +1045,10 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     '6. Only list tools the post is ABOUT or tells the viewer to use. Ignore apps that merely appear in the background (dock, menu bar, editor sidebars, recent-folder lists) and garbled OCR fragments that are not real names.',
     '7. If the post is a numbered list ("22 NLP techniques", "Top 10 repos"), return EVERY numbered item in tools - techniques and concepts included, not only installable tools - in the post\'s order, with its number in the name ("1. Text Normalisation"). Do not stop early.',
     '8. Keep the answer compact: leave out any field you would set to null, and keep each tool\'s "claim" to one short sentence (under 15 words). Long lists must still be complete.',
-    '9. post_topic - what the post is ABOUT: "tech" = software, AI tools or models, apps, websites or online services, programming, gadgets, AND tech news (a model release such as "Claude released a new model", company announcements, product launches) even with no repo or link; "money" = ways to earn money (side hustles, sites that pay, freelancing); "other" = clearly not tech or earning: health, fitness, food, beauty, relationships, entertainment, comics, general news, government statistics, shopping deals, life advice. If unsure, use "tech".',
+    '9. post_topic - what the post is ABOUT: "tech" = software, AI tools or models, apps, websites or online services, programming, gadgets, AND tech news (a model release such as "Claude released a new model", company announcements, product launches) even with no repo or link; "money" = ways to earn money or get paid/funded (side hustles, sites that pay, freelancing, job vacancies including government jobs, scholarships, fellowships, internships); "other" = clearly not tech or earning: health, fitness, food, beauty, relationships, entertainment, comics, general news, government statistics, shopping deals, life advice. If unsure, use "tech".',
     '10. For each tool give "role": "subject" if a claim is ABOUT it (its offer, price, pay, release, feature, job), "mention" if it is only named in passing ("works with Codex", "better than ChatGPT", "paid via PayPal"). And "check": what exactly must be verified about it, in under 8 words, keeping figures ("1 million free tokens offer", "pays $40 per hour", "new open-source release", "hiring interns", "runs without a GPU"). Fame does not matter: a famous tool is a subject when the claim is about it.',
     '11. "card" - the post\'s promises sorted into fixed slots:',
-    '   type: "tool" (one software tool, app, repo, model or website to USE), "tool_list" (several tools), "workflow" (a how-to built from tools, e.g. an n8n automation), "gig" (ONE platform that pays people for tasks or freelance work), "gig_list" (several such platforms), "opportunity" (a specific fellowship, internship, job opening, course, program, contest or paid offer to apply for - even when it is from a tech company or about AI), "income_claim" (a headline earning figure, e.g. "earn 3 lakh/month training AI", with or without platforms), "news" (an event or announcement), "other" (not tech, not earning).',
+    '   type: "tool" (one software tool, app, repo, model or website to USE), "tool_list" (several tools), "workflow" (a how-to built from tools, e.g. an n8n automation), "gig" (ONE platform that pays people for tasks or freelance work), "gig_list" (several such platforms), "opportunity" (a specific fellowship, scholarship, internship, job opening or government job vacancy, course, program, contest or paid offer to apply for - even when it is from a tech company or about AI, or not about tech at all), "income_claim" (a headline earning figure, e.g. "earn 3 lakh/month training AI", with or without platforms), "news" (an event or announcement), "other" (not tech, not earning).',
     '   items: each tool / platform / opportunity the post is ABOUT (role subject), in post order - EVERY one, however long the list (each site the post names is its own item; job cards of one platform are ONE item, the platform). Each item: {"name", "github_repo", "domain", "listing", "promises"}. name = the own name of the platform or tool as the post shows it (keep an OCR misspelling such as "Scnibie" rather than invent one), never a description like "Transcription Platform" or "AI jobs". listing = the exact title of the ONE specific job, project, program or contest the post shows for that item, copied as written ("Plumeria - Voice Message Collection Project", "AI Quality Analyst (Hindi)"); leave it out when the post is about the platform in general.',
     '   promises: only slots the post actually promises; leave out every slot it does not mention. Tool slots: cost (free, price, "no API key"), license ("open source"), what_it_does (main features it claims), needs (hardware, OS, "runs on any laptop", "no GPU"), safety ("safe", "official", "no ban"), replaces ("replaces ElevenLabs", "better than Cursor", "works like X"). Earning/opportunity slots: pay (the figure and unit), pays_in (cash, gift cards, points, products), who_can_join ("anyone", "students", "no experience", "from India", "no matter your skill"), cost_to_join ("free to join"), open_now ("hiring now", "spots left"), payout (PayPal, UPI, "instant withdrawal"), deadline.',
     '   COPY the post\'s own words or figure into each slot, short (under 12 words), in the post\'s language. Never paraphrase, translate, soften, round or drop a word: "free" stays "free", "no matter what skill you have" stays as said, "up to" and "approx" stay.',
@@ -2438,7 +2438,7 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
     // honest post called bad.
     else if (opts.perPlatform) {
       v = any(main, 'contradicted') ? 'MISLEADING' : any(main, 'exaggerated') ? 'HYPE'
-        : any(main, 'supported') && !any(main, 'not_found') ? 'TRUE' : 'UNVERIFIED';
+        : any(main, 'supported') ? 'TRUE' : 'UNVERIFIED';
     }
     // Nov 22: one contradicted main claim among more that hold is a partly
     // true post, not a misleading one (3 dev posts; offline 15 -> 17 exact,
@@ -2454,7 +2454,8 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
     else if (!any(main, 'supported') && !any(main, 'exaggerated')) v = 'UNVERIFIED';
     else if (any(main, 'exaggerated')) v = 'HYPE';
     else if (any(side, 'contradicted') || any(side, 'exaggerated')) v = 'PARTIALLY_TRUE';
-    else if (any(main, 'not_found')) v = 'UNVERIFIED';
+    // Dec 4: "any main claim not_found -> UNVERIFIED" (Dec 3) removed: on 97 train+dev replays it
+    // hid 7 MISLEADING/FAKE and 18 TRUE/PARTIALLY_TRUE verdicts (hybrid exact 41 -> 24, no safety gain).
     // Nov 19: a 'quoted caveat -> PARTIALLY_TRUE' rule was tried and removed:
     // 3x on 25 dev posts it scored 6 exact (8 TRUE posts became PT).
     else v = 'TRUE';
@@ -3160,7 +3161,9 @@ export const analyzeReelApi = async (url) => {
   // on 25 saved reels: 10 of 11 non-tech caught, 0 of 14 tech/money reels
   // wrongly marked. Code still wins: a repo, an install command or earning
   // language means the post is checked whatever the label says.
-  const codeSaysTech = money || news ||
+  // Dec 4 (user): government jobs and scholarships are checked like gigs - an earning card type
+  // keeps the post in, whatever post_topic says.
+  const codeSaysTech = money || news || CARD_EARNING_TYPES.has(claimsData.card && claimsData.card.type) ||
     (claimsData.tools || []).some((t) => t && ((t.github_repo && t.github_repo !== 'null') || t.pip_command)) ||
     printedGithubSlugs(ocrText).length > 0 ||
     /\b(?:pip3?|npm|brew|cargo)\s+install\b|\bnpm i\b/i.test(ocrText + ' ' + transcript);
@@ -3451,8 +3454,11 @@ export const analyzeReelApi = async (url) => {
   // Check the offer before normalizing the old result so both paths can use its exact listing.
   let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
   const cardReaderItems = claimsData.card?.items || [];
+  // Dec 4: only when the listing page was actually found - an empty URL matched no source and
+  // discarded every claim check (4 train money reels went UNVERIFIED).
+  const listingPage = cardResult?.fields?.[0]?.listing_page;
   const exactOffer = cardResult?.type === 'opportunity' && cardReaderItems.length === 1 && cardReaderItems[0].listing
-    ? { url: cardResult.fields?.[0]?.listing_page } : null;
+    && /^https?:\/\//i.test(String(listingPage || '')) ? { url: listingPage } : null;
   const normalized = normalizeReport(report, evidence, {
     money, news, list: listPost,
     perPlatform,
@@ -3547,7 +3553,8 @@ export const analyzeReelApi = async (url) => {
     'Unidentified';
 
   // The card flow, side by side with the verdict above (the screen keeps the old verdict).
-  cardResult = guardCardHeadline(cardResult, normalized.claimChecks);
+  // Dec 4: guardCardHeadline (card TRUE -> UNVERIFIED on any unsupported old claim) removed: it fired
+  // on 23 of 97 train+dev reels; the hybrid already lets the old headline check add HYPE.
   // Hybrid (Nov 30): card facts decide bad verdicts, the old headline check can add HYPE. Logged only.
   if (cardResult) cardResult.hybrid = combineVerdicts(cardResult.verdict, normalized.verdict, Boolean(cardResult.uncheckedOffer || cardResult.uncheckedHeadline));
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });

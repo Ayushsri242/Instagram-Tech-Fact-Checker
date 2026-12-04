@@ -19,7 +19,14 @@ const matchesListingTitle = (listing, row) => {
   const title = norm(listing);
   const path = String(row.url || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
   const titles = String(row.title || '').split(/\s+[-–—|]\s+|\|/);
-  return Boolean(title && [...titles, ...path.split('/')].some((value) => norm(value) === title));
+  if (!title) return false;
+  if ([...titles, ...path.split('/')].some((value) => norm(value) === title)) return true;
+  // Dec 4: a page title that holds EVERY word of a 2+ word listing name is that listing
+  // ("Fellows Program" in "Anthropic Fellows Program, The Anthropic Institute ... at Anthropic").
+  // The exact-only match dropped real listing pages and their India / open-now / hours facts.
+  const words = title.split(' ').filter((w) => w.length >= 4);
+  const have = new Set(norm(row.title).split(' '));
+  return words.length >= 2 && words.every((w) => have.has(w));
 };
 const editDistance = (a, b) => {
   const m = a.length, n = b.length;
@@ -57,7 +64,10 @@ const CLIENT_SIDE = /client|customer|for business|businesses|enterprise|hire (?:
 
 // Pay figures parsed by code from the quote: "$15 - $40 per hour" -> 15, 40, USD, hour.
 export const parsePay = (quote) => {
-  const q = String(quote || '');
+  // Dec 4: a range whose top is below its bottom is an OCR cut ("$60-$1" from "$60-$180"):
+  // keep the first figure only, so a garbled screen figure is never read as a pay promise.
+  const q = String(quote || '').replace(/([$₹€£]\s?(\d[\d,]*(?:\.\d+)?))\s*[-–]\s*[$₹€£]?\s?(\d[\d,]*(?:\.\d+)?)(?!\s*(?:k\b|lakh|\d))/gi,
+    (all, first, a, b) => (parseFloat(b.replace(/,/g, '')) < parseFloat(a.replace(/,/g, '')) ? first : all));
   const cur = /₹|\brs\.?\s?\d|\binr\b|rupee/i.test(q) ? 'INR' : /€|\beur/i.test(q) ? 'EUR' : /£|\bgbp/i.test(q) ? 'GBP' : /\$|usd|dollar/i.test(q) ? 'USD' : null;
   // Only figures next to a currency sign or word: "$12 for 30 messages" is 12, not 30.
   const MONEY_NUM = /(?:[$₹€£]|\b(?:usd|inr|eur|gbp|rs\.?)\s?)\s?(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\b|(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\s*(?:usd|inr|eur|gbp|dollars?|rupees|euros?)\b/gi;

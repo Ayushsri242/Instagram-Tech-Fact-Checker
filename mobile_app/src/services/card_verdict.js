@@ -258,6 +258,8 @@ const BAD = (v) => v === 'MISLEADING' || v === 'FAKE';
 export const combineVerdicts = (cardV, oldV, blockTrue = false) => {
   const o = OPEN(oldV) ? null : BAD(oldV) ? 'HYPE' : oldV;
   if (OPEN(cardV)) return !o || (blockTrue && o === 'TRUE') ? 'UNVERIFIED' : o;
-  if (BAD(cardV) || !o) return cardV;
-  return o === 'HYPE' ? worst([cardV, 'HYPE']) : cardV;
+  // Dec 4: a card with its own verdict keeps it. The old flow's HYPE raised it on 9-10 train
+  // reels per run (99b9339, Dec 4 fix) and was right on none. The old verdict still decides
+  // when the card could not check.
+  return cardV;
 };
