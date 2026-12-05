@@ -8,7 +8,7 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
-import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource, unsupportedOutcome } from './card_verdict';
+import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource, unsupportedOutcome, unconfirmedHeadline } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -3560,6 +3560,9 @@ export const analyzeReelApi = async (url) => {
   // Dec 4 (step 3): a result promise no source supports keeps a real product from a clean TRUE.
   const hypeClaim = cardResult && ['TRUE', 'UNVERIFIED'].includes(cardResult.hybrid) ? unsupportedOutcome(normalized.claimChecks) : null;
   if (hypeClaim) { cardResult.hybrid = 'HYPE'; cardResult.hype = 'promise not supported: ' + hypeClaim; }
+  // Dec 5 (headline step A): an unconfirmed headline keeps a reel from a clean TRUE.
+  const headClaim = cardResult && cardResult.hybrid === 'TRUE' ? unconfirmedHeadline(normalized.claimChecks) : null;
+  if (headClaim) { cardResult.hybrid = 'PARTIALLY_TRUE'; cardResult.headline = 'main claim could not be confirmed: ' + headClaim; }
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
 
   await logRun({

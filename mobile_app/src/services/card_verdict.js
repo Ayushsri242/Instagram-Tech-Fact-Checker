@@ -128,6 +128,15 @@ export const unsupportedOutcome = (checks) => {
   return hit ? String(hit.claim) : null;
 };
 
+// Dec 5 (headline step A): the first main claim is the headline (the extractor puts it first). When
+// no source confirms it, a clean TRUE is too strong. Offline on train+dev+test+fresh5: 17 hybrid-TRUE
+// reels had an unconfirmed headline, 16 labelled PARTIALLY_TRUE or HYPE. Only PARTIALLY_TRUE here, so
+// an honest reel is never called bad.
+export const unconfirmedHeadline = (checks) => {
+  const head = (checks || []).find((c) => c.main);
+  return head && head.status && head.status !== 'supported' ? String(head.claim) : null;
+};
+
 // ---- Opportunity verdict (step 5: CARD_DESIGN.md 6 + 10.1, RUBRIC.md money rules) ----------
 // Honest posts must never be called bad (the RAG gate), so a field only gives MISLEADING
 // when it is the plain opposite of the promise; softer gaps are PARTIALLY_TRUE / HYPE.
