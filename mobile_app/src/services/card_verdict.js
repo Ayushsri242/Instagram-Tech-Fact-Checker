@@ -25,7 +25,7 @@ const finalVerdict = (out, p, checks) => {
   return worst(out.map((x) => x.verdict));
 };
 
-export const toolItemVerdict = (reader, f) => {
+export const toolItemVerdict = (reader, f, ctx = {}) => {
   const p = (reader && reader.promises) || {};
   const out = [];
   const add = (field, verdict, why) => out.push({ field, verdict, why });
@@ -50,6 +50,15 @@ export const toolItemVerdict = (reader, f) => {
     // A blocking catch the post does not mention.
     checks++;
     add('cost', 'PARTIALLY_TRUE', cost === 'paid' ? 'paid product (post does not say)' : 'needs a paid key or account (post does not say)');
+  }
+
+  // Dec 4 (step 2 part 1): the post promises it free, but its own pages say the promised thing
+  // needs a paid plan or stops at a limit (Mobbin MCP, Context7 monthly cap, a demo's paid key).
+  const pc = f.promise_catch && f.promise_catch.value;
+  if ((pc === 'paid_only' || pc === 'limited') && ((p.cost && SAYS_FREE.test(p.cost)) || SAYS_FREE.test(String(ctx.postText || '')))) {
+    checks++;
+    const what = f.promise_catch.what || (pc === 'limited' ? 'free use stops at a limit' : 'it needs a paid plan');
+    add('promise', p.cost && SAYS_UNLIMITED.test(p.cost) ? 'HYPE' : 'PARTIALLY_TRUE', `post promises it free, but ${what}`);
   }
 
   const lic = String(f.license || NF);
@@ -99,12 +108,24 @@ const postVerdict = (items) => {
   return checked.length * 2 >= items.length && (real.length || items.length === 1) ? 'TRUE' : 'UNVERIFIED';
 };
 
-export const toolVerdict = (readerCard, filled) => {
+export const toolVerdict = (readerCard, filled, ctx = {}) => {
   const items = ((readerCard && readerCard.items) || []).map((r, i) => {
     const f = ((filled && filled.items) || [])[i] || {};
-    return { name: f.name || r.name, ...toolItemVerdict(r, f) };
+    return { name: f.name || r.name, ...toolItemVerdict(r, f, ctx) };
   });
   return { verdict: postVerdict(items), items };
+};
+
+// Dec 4 (step 3): the post promises a RESULT - hired in N days, work available at all times - and no
+// source supports it, while the product itself checks out. Train: RoboApply "Get a job in 2 days",
+// Arc "hires within 14 days", Remotasks "work available at all times" (all HYPE, all came back TRUE or
+// UNVERIFIED). A benchmark ("116x faster") or a disclaimer ("not a guarantee") is not such a promise.
+const OUTCOME = /\b(?:get|land|find)\s+(?:a\s+)?(?:job|hired|clients?|work)\b[^.]{0,30}\b(?:in|within)\s+\d+\s*(?:minutes?|hours?|days?|weeks?)|\b(?:hire[sd]?|hired)\b[^.]{0,25}\b(?:in|within)\s+\d+\s*(?:minutes?|hours?|days?|weeks?)|\b(?:work|tasks?|jobs?)\b[^.]{0,20}\b(?:available|milta)\b[^.]{0,15}\b(?:at\s+)?all\s+(?:times|the time)|\balways\s+(?:have\s+)?(?:work|tasks?)\b/i;
+export const unsupportedOutcome = (checks) => {
+  const list = checks || [];
+  if (!list.some((c) => c.status === 'supported')) return null;
+  const hit = list.find((c) => c.status !== 'supported' && OUTCOME.test(String(c.claim)) && !/\b(?:not|no|never|depends?)\b/i.test(String(c.claim)));
+  return hit ? String(hit.claim) : null;
 };
 
 // ---- Opportunity verdict (step 5: CARD_DESIGN.md 6 + 10.1, RUBRIC.md money rules) ----------

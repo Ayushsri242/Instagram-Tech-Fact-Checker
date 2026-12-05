@@ -24,6 +24,20 @@ const COST_WORDS = /no api key|without an api key|ollama|lm studio|local model|r
 const FREE_TIER = /\bfree (?:plan|tier|version|account|forever|credits?|usage|hours?|gpu)\b|(?:get|getting) started (?:for )?free|start (?:for )?free|sign up (?:for )?free|\bfree to (?:start|use|get started)\b|\$0(?:\.00)?(?![.\d])|\$\s?\d+\s*(?:\/|per)\s*month (?:of )?free|\bfree\s*[-–—:]\s*\$?0\b|try (?:it )?for free|use (?:it )?for free|\bfree\b(?! trial)[^.]{0,15}\bcredits?\b/i;
 const NO_FREE = /\bno free\b|\bnot free\b|isn'?t free|subscription (?:is )?required|requires? (?:a |an )?(?:paid|subscription|plan|purchase|license)|paid (?:plan|subscription|account|license) (?:is )?required|plans? start(?:s|ing)? at|starting at \$|from \$\s?\d|\$\s?\d+(?:\.\d+)?\s*(?:\/|per)\s*(?:mo\b|month|year|yr\b|user|seat)|billed (?:monthly|annually|yearly)|one-time (?:payment|purchase)|purchase (?:a )?licen[cs]e|paid only/i;
 const PLAN_NAME =/\b(?:pro|max|plus|premium|ultra|business|team|enterprise)\b|\+/i;
+// The promised thing itself is paid-only or stops at a limit (Dec 4, step 2 part 1). A catch needs a
+// quote with one of these; "pro" plans, prices and "upgrade" alone are not enough.
+export const PAID_ONLY = /only (?:available )?(?:on|with|in|for) (?:the |our )?(?:paid|pro|plus|premium|team|business|enterprise|max)\b|(?:requires?|needs?) (?:a |an )?(?:paid|pro|premium|subscription|active subscription|paid (?:plan|account|subscription))|not (?:available|included) (?:on|in|with) (?:the )?free|free (?:plan|tier|users?|accounts?) (?:does(?:n't| not) include|excludes?|(?:are|is) (?:blocked|limited|not))|(?:blocked|stops?|paused) (?:after|once|when) (?:reaching |you reach |hitting )?(?:the |your )?(?:monthly |daily )?(?:limit|quota|cap)|(?:api|usage) costs? (?:apply|will apply)|subscription (?:is )?required|must have (?:access|a paid|an active)|included (?:only )?in (?:all )?paid plans|paid plans? only/i;
+// A limit counts only when it blocks what the post shows (user decision Dec 4): the promised
+// thing uses credits or stops after a cap. A rate limit ("1 request per minute", "3 concurrent
+// jobs") is a normal free plan, not a catch.
+export const LIMIT_BLOCK = /\b(?:consumes?|consumed|uses?|costs?|deducts?|requires?|spends?|charges?)\b[^.]{0,40}\bcredits?\b|\bcredits?\b[^.]{0,30}\b(?:are |is )?(?:consumed|deducted|charged|required)\b|(?:blocked|stops?|paused|cut off|disabled) (?:after|once|when)[^.]{0,40}\b(?:limit|quota|cap|credits?)\b/i;
+const RATE_ONLY = /per (?:minute|second|hour)|\/\s?(?:min|sec)\b|concurrent|rate[- ]limit/i;
+const STOP = new Set('with your from that this into more than just free what when will have them they best each every them about real'.split(' '));
+// The quote must be about the promised thing: one of its words (or its stem) is in the quote.
+const aboutPromise = (promise, quote) => {
+  const q = norm(quote);
+  return norm(promise).split(' ').filter((w) => w.length >= 4 && !STOP.has(w)).some((w) => q.includes(w.slice(0, 5)));
+};
 const NEEDS_WORDS = /gpu|vram|\bram\b|\d\s?gb|cpu|cuda|nvidia|apple silicon|windows|mac|linux|android|ios|docker|python|node|requir|install|key|account|browser|chrome/i;
 
 // Safety flags a source shows (decision 10.4: never guessed).
@@ -318,22 +332,46 @@ const resolveItem = async (item, ctx) => {
       if (main && !/Target URL returned error \d+/i.test(main)) sources.push({ url: 'https://' + sub[1] + '/', text: main });
     }
   }
-  return { out, sources };
+  // Dec 4 (step 2 part 1): the catch is often about the exact thing the post promises, not the tool
+  // in general (Mobbin's free plan has no MCP, Context7 blocks free users after a monthly limit, a
+  // shown demo needs a paid key). One search for that promise on the item's own site or repo.
+  const promise = String((item.promises && (item.promises.what_it_does || item.promises.cost)) || '').slice(0, 90);
+  if (promise && sources.length && ctx.search && ctx.featureSearches < ctx.items) {
+    const repo = (String(out.official_link).match(/^https:\/\/github\.com\/([^/#?]+\/[^/#?]+)/i) || [])[1];
+    const dom = repo ? 'github.com' : host(out.official_link).replace(/^www\./, '');
+    if (dom && !/huggingface/.test(dom)) {
+      ctx.featureSearches++;
+      const rows = await ctx.search([`${item.name} ${promise} free plan limits ||exa:domains=${dom}`]).catch(() => []);
+      const own = (rows || []).filter((r) => (repo
+        ? String(r.url || '').toLowerCase().startsWith(('https://github.com/' + repo).toLowerCase())
+        : host(r.url).replace(/^www\./, '').endsWith(dom)) && !sources.some((s) => s.url === r.url)).slice(0, 2);
+      for (const r of own) {
+        const text = r.pagePreview && r.pagePreview.length > 400 ? r.pagePreview : await readPage(r.url, 8000);
+        if (text) sources.push({ url: r.url, text, feature: true });
+      }
+    }
+  }
+  return { out, sources, promise };
 };
 
 // ---- model fields ----------------------------------------------------------------
 const buildPack = (items) => items.map((it, n) => {
-  const take = (re) => it.sources.flatMap((s) => passages(s.text, re, 2).map((c) => ({ url: s.url, c }))).slice(0, 4);
-  const lines = [...take(COST_WORDS), ...take(NEEDS_WORDS)];
+  // Dec 5: pages from the promise search feed only the promise question; cost and needs read the
+  // same pages as before (m1 replay: a providers page saying "local model discovery" turned
+  // OpenMausBot's "bring your own paid key" into free, and a SKILL.md license line made a skill free).
+  const take = (re, all, k = 4) => it.sources.filter((s) => all || !s.feature).flatMap((s) => passages(s.text, re, 2).map((c) => ({ url: s.url, c }))).slice(0, k);
+  // At most 2 promise passages, only for items with a promise (m1: 13- and 10-item lists hit Groq 413).
+  const lines = [...take(COST_WORDS), ...take(NEEDS_WORDS), ...(it.promise ? take(PAID_ONLY, true, 2) : [])];
   const seen = new Set();
   const uniq = lines.filter((l) => (seen.has(l.c) ? false : seen.add(l.c)));
-  return `### Item ${n + 1}: ${it.out.name}\n` + (uniq.length ? uniq.map((l) => `[${l.url}] ${l.c}`).join('\n') : '(no source text found)');
+  const promise = it.promise ? `Post promises: ${it.promise}\n` : '';
+  return `### Item ${n + 1}: ${it.out.name}\n` + promise + (uniq.length ? uniq.map((l) => `[${l.url}] ${l.c}`).join('\n') : '(no source text found)');
 }).join('\n\n');
 
-const checkQuote = (item, quote, re) => {
+const checkQuote = (item, quote, re, all = false) => {
   const q = norm(quote);
   if (q.length < 4 || !re.test(String(quote))) return null;
-  const src = item.sources.find((s) => norm(s.text).includes(q));
+  const src = item.sources.find((s) => (all || !s.feature) && norm(s.text).includes(q));
   if (!src) return null;
   // Rule 11 B3(c): on a site not named after the item (claude.com for "Claude Code"), the passage
   // around the quote must name the item, or the fact may be about another product.
@@ -350,25 +388,29 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
   const items = (card && card.items) || [];
   const githubPost = /github|open[- ]?source|repo\b/i.test(postText) || printedRepos.length > 0;
   const resolved = [];
-  const ctx = { printedRepos, githubPost, search, searches: 0, postText, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(3, items.length * 2) };
+  const ctx = { printedRepos, githubPost, search, searches: 0, postText, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(3, items.length * 2), featureSearches: 0, items: items.length };
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
   const withText = resolved.filter((r) => r.sources.length);
-  for (const r of resolved) { r.out.cost = { value: NF }; r.out.needs = { value: NF, heavy: null }; }
+  for (const r of resolved) { r.out.cost = { value: NF }; r.out.needs = { value: NF, heavy: null }; r.out.promise_catch = { value: NF }; }
   if (withText.length && ask) {
     // Every item is checked: big lists go in batches of 6 items per call (the model and the
     // per-minute limits wait as needed).
-    for (let c = 0; c < withText.length; c += 6) {
-    const part = withText.slice(c, c + 6);
+    // Dec 5: a batch Groq calls too large (413, 13-item list in m1) is split in half and retried.
+    const parts = [];
+    for (let c = 0; c < withText.length; c += 6) parts.push(withText.slice(c, c + 6));
+    while (parts.length) {
+    const part = parts.shift();
     const prompt = [
-      'For each software tool below, read ONLY the passages given for it (from its own repo, README or site) and answer two questions.',
+      'For each software tool below, read ONLY the passages given for it (from its own repo, README or site) and answer three questions.',
       'cost.value: "free" (fully free to use, no paid key needed) | "free_tier" (free with limits; paid plans exist) | "paid" (no free use) | "needs_paid_key" (the tool is free but needs a paid API key or paid account to work; a free or local option documented = "free") | "not_found".',
       'needs.value: what a normal person must have to run it (GPU/VRAM, OS, phone version, Docker, an account, an API key), under 15 words, or "not_found". needs.heavy: true only if it would stop a normal laptop user (big GPU, one OS only, paid account); ordinary installs are not heavy.',
+      'promise_catch.value: only for an item with "Post promises": "paid_only" (the passages say that exact promised thing needs a paid plan, paid account or paid API key) | "limited" (they say the promised thing uses credits or stops after a limit or quota; a per-minute rate limit or a concurrency limit is NOT a catch, answer "none") | "none" (they say it is free) | "not_found" (they do not say). Judge the promised thing, not the tool in general. "what": the catch in under 12 words.',
       'Every answer needs "quote": exact words copied from that item\'s passages that show it. No quote, no answer: use "not_found".',
       '',
       buildPack(part),
       '',
-      'Respond ONLY with JSON: {"items":[{"n":1,"cost":{"value":"free","detail":"the catch in under 12 words, or empty","quote":"exact words"},"needs":{"value":"short","heavy":false,"quote":"exact words"}}]}',
+      'Respond ONLY with JSON: {"items":[{"n":1,"cost":{"value":"free","detail":"the catch in under 12 words, or empty","quote":"exact words"},"needs":{"value":"short","heavy":false,"quote":"exact words"},"promise_catch":{"value":"not_found","what":"","quote":""}}]}',
     ].join('\n');
     try {
       const ans = await ask([{ role: 'system', content: 'You read software documentation precisely. Output strictly valid JSON.' }, { role: 'user', content: prompt }],
@@ -383,13 +425,26 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
         const nd = a.needs || {};
         const ns = nd.value && nd.value !== NF ? checkQuote(r, nd.quote, NEEDS_WORDS) : null;
         if (ns) r.out.needs = { value: nd.value, heavy: Boolean(nd.heavy), source: ns, quote: nd.quote };
+        // A catch on the promised thing counts only with a paid-only / limit quote found on the page.
+        const pc = a.promise_catch || {};
+        const ps = !r.promise ? null
+          : pc.value === 'paid_only' ? checkQuote(r, pc.quote, PAID_ONLY, true)
+          : pc.value !== 'limited' || RATE_ONLY.test(String(pc.quote)) ? null
+          // A cap on the whole tool ("free users are blocked after the monthly limit") blocks the promise too;
+          // credits used by one feature count only for the promised feature.
+          : PAID_ONLY.test(String(pc.quote)) ? checkQuote(r, pc.quote, PAID_ONLY, true)
+          : aboutPromise(r.promise, pc.quote) ? checkQuote(r, pc.quote, LIMIT_BLOCK, true) : null;
+        if (ps) r.out.promise_catch = { value: pc.value, what: String(pc.what || '').slice(0, 100), source: ps, quote: pc.quote };
       }
-    } catch (e) { stats.error = e.message; }
+    } catch (e) {
+      if (/413|too large/i.test(String(e.message)) && part.length > 1) { const h = Math.ceil(part.length / 2); parts.unshift(part.slice(0, h), part.slice(h)); continue; }
+      stats.error = e.message;
+    }
     }
 
     for (const r of withText) {
       if (r.out.cost.value === 'needs_paid_key') {
-        const doc = r.sources.find((x) => LOCAL_OK.test(x.text));
+        const doc = r.sources.find((x) => !x.feature && LOCAL_OK.test(x.text));
         if (doc) {
           const m = doc.text.match(LOCAL_OK);
           const at = doc.text.indexOf(m[0]);
@@ -399,12 +454,13 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
     }
 
     // Bad news asked again, as a yes/no question (rule 11 B4).
-    const doubt = withText.filter((r) => ['paid', 'needs_paid_key'].includes(r.out.cost.value) || r.out.needs.heavy);
+    const doubt = withText.filter((r) => ['paid', 'needs_paid_key'].includes(r.out.cost.value) || r.out.needs.heavy || r.out.promise_catch.value !== NF);
     if (doubt.length) {
       const qs = doubt.map((r, i) => {
         const qList = [];
         if (['paid', 'needs_paid_key'].includes(r.out.cost.value)) qList.push(`q${i + 1}a: Can a normal person use ${r.out.name} without paying anything (no paid plan, no paid API key, no paid account)?`);
         if (r.out.needs.heavy) qList.push(`q${i + 1}b: Can ${r.out.name} run on an ordinary laptop (no large GPU, any common OS)?`);
+        if (r.out.promise_catch.value !== NF) qList.push(`q${i + 1}c: Can a normal person get this from ${r.out.name} for free, with no limit that stops them: "${r.promise}"?`);
         return qList.join('\n');
       }).join('\n');
       const prompt2 = ['Answer each question ONLY from the passages. Answer "yes", "no" or "unclear", with an exact quote.', '',
@@ -417,12 +473,14 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
         doubt.forEach((r, i) => {
           if (['paid', 'needs_paid_key'].includes(r.out.cost.value) && by[`q${i + 1}a`] !== 'no') r.out.cost = { value: NF, disagreed: r.out.cost.value };
           if (r.out.needs.heavy && by[`q${i + 1}b`] !== 'no') r.out.needs = { ...r.out.needs, heavy: null, disagreed: true };
+          if (r.out.promise_catch.value !== NF && by[`q${i + 1}c`] !== 'no') r.out.promise_catch = { value: NF, disagreed: r.out.promise_catch.value };
         });
       } catch (e) {
         // Could not confirm: never keep unconfirmed bad news.
         doubt.forEach((r) => {
           if (['paid', 'needs_paid_key'].includes(r.out.cost.value)) r.out.cost = { value: NF, disagreed: 'unconfirmed' };
           if (r.out.needs.heavy) r.out.needs = { ...r.out.needs, heavy: null };
+          if (r.out.promise_catch.value !== NF) r.out.promise_catch = { value: NF, disagreed: 'unconfirmed' };
         });
       }
     }
@@ -435,7 +493,7 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
     // An item that IS a paid plan ("Claude Pro+Max", "Grok Premium") stays paid: the product's free
     // plan is not that plan.
     if (r.out.cost.value !== 'paid' || PLAN_NAME.test(r.out.name)) continue;
-    for (const s of r.sources) {
+    for (const s of r.sources.filter((x) => !x.feature)) {
       const text = String(s.text || '').replace(/\s+/g, ' ');
       const m = text.match(FREE_TIER);
       if (m) { r.out.cost = { value: 'free_tier', detail: 'free plan or free credits; paid plans exist', source: s.url, quote: sentenceAround(text, m.index), basis: 'code', model_said: 'paid' }; break; }

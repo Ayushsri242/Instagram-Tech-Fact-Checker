@@ -8,7 +8,7 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
-import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource } from './card_verdict';
+import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource, unsupportedOutcome } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -711,7 +711,7 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
       : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText });
     // Backup model answered: money cards keep only what code read itself.
     if (earning && /qwen/i.test(modelsUsed.card || '')) filled = keepCodeFieldsOnly(filled);
-    const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled);
+    const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled, { postText });
     // Nov 29 backup test: without Exa, DuckDuckGo blocks and Bing returns little, so most fields stay
     // "not found". The card says so instead of looking empty.
     const health = String((await TechFactChecker.getLastSearchHealth().catch(() => '')) || '');
@@ -3557,6 +3557,9 @@ export const analyzeReelApi = async (url) => {
   // on 23 of 97 train+dev reels; the hybrid already lets the old headline check add HYPE.
   // Hybrid (Nov 30): card facts decide bad verdicts, the old headline check can add HYPE. Logged only.
   if (cardResult) cardResult.hybrid = combineVerdicts(cardResult.verdict, normalized.verdict, Boolean(cardResult.uncheckedOffer || cardResult.uncheckedHeadline));
+  // Dec 4 (step 3): a result promise no source supports keeps a real product from a clean TRUE.
+  const hypeClaim = cardResult && ['TRUE', 'UNVERIFIED'].includes(cardResult.hybrid) ? unsupportedOutcome(normalized.claimChecks) : null;
+  if (hypeClaim) { cardResult.hybrid = 'HYPE'; cardResult.hype = 'promise not supported: ' + hypeClaim; }
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
 
   await logRun({

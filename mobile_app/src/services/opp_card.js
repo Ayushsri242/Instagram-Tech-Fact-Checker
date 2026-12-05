@@ -40,6 +40,13 @@ const editDistance = (a, b) => {
   return prev[n];
 };
 const GENERIC_WORDS = new Set(['professionals', 'professional', 'experts', 'expert', 'engineers', 'engineer', 'consumers', 'leaders', 'evaluators', 'specialists', 'analysts', 'writers', 'testers', 'interview', 'interviews', 'paid', 'projects', 'project', 'smb', 'hr', 'us', 'phds', 'masters', 'master', 'chemistry', 'fashion', 'luxury', 'policy', 'finance', 'investment', 'platform', 'platforms', 'app', 'apps', 'website', 'websites', 'site', 'sites', 'tool', 'tools', 'job', 'jobs', 'work', 'remote', 'online', 'transcription', 'survey', 'surveys', 'ai', 'data', 'training', 'model', 'models', 'earning', 'money', 'side', 'hustle', 'company', 'service', 'portal', 'freelance', 'freelancing', 'voice', 'recording', 'testing', 'tester', 'review', 'reviews', 'the', 'a', 'an', 'and', 'of', 'for']);
+// Dec 4: an opportunity's own page talks about what it offers in these words, not "earn"
+// (Amgen Scholars stipend, Young India Fellowship, a company's job opening).
+const OPP_WORDS = /\b(?:stipends?|scholarships?|fellowships?|internships?|salary|vacanc(?:y|ies)|careers?|openings?|prizes?|awards?|grants?|eligib\w*)\b/i;
+const earnsFor = (type, text) => EARN_WORDS.test(text) || (type === 'opportunity' && OPP_WORDS.test(text));
+// Name words that must appear in a search result: years never do ("2027"), and a word may lose
+// one last letter (Indian -> IndiaAI, Scholars -> Scholar).
+const nameWordIn = (hay, w) => hay.includes(w) || (w.length >= 5 && hay.includes(w.slice(0, -1)));
 const NOT_OFFICIAL = /reddit|youtube|medium\.com|linkedin|instagram|facebook|twitter|x\.com|quora|glassdoor|indeed|trustpilot|wikipedia|blog/i;
 
 const KIND = {
@@ -96,6 +103,7 @@ const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, exists: NF, red_flags: 'not_checked' };
   for (const f of FIELDS) out[f] = { value: NF };
   item = { ...item, domain: cleanSlot(item.domain), listing: cleanSlot(item.listing) };
+  ctx.oppPage = null;
   let dom = host(item.domain);
   // A domain the reader made up from the name ("scnibie.com") that does not load is dropped,
   // so the name search below runs instead.
@@ -114,11 +122,11 @@ const resolveItem = async (item, ctx) => {
   const generic = norm(item.name).split(' ').every((w) => GENERIC_WORDS.has(w));
   if (!dom && ctx.search && ctx.searches < ctx.maxSearches && ctx.type !== 'income_claim' && !item.name_unverified && !generic) {
     ctx.searches++;
-    const words = norm(item.name).split(' ').filter((w) => w.length >= 3);
+    const words = norm(item.name).split(' ').filter((w) => w.length >= 3 && !/^(?:19|20)\d\d$/.test(w));
     const rows = await ctx.search([item.name + ' official site']).catch(() => []);
     const hit = (rows || []).find((r) => {
       const hay = norm((r.title || '') + ' ' + (r.url || ''));
-      return words.length && words.every((w) => hay.includes(w)) && !NOT_OFFICIAL.test(r.url || '');
+      return words.length && words.every((w) => nameWordIn(hay, w)) && !NOT_OFFICIAL.test(r.url || '');
     });
     const k =norm(item.name).replace(/ /g, '');
     // An OCR-misspelt name ("Scnibie") still finds its site: the CLOSEST domain among the result
@@ -141,8 +149,16 @@ const resolveItem = async (item, ctx) => {
       // SoundCampaign); a course or profile site that only repeats the name in a title is dropped
       // (Dec 1 backlog: learn.deeplearning.ai for "NVIDIA Deep Learning Institute").
       const h = host(hit.url);
-      if (brandOk(h, item.name, GENERIC_WORDS)) dom = h;
-      else { const pg = await readPage('https://' + h, 6000); if (pg && nameOnPage(pg, item.name)) { dom = h; ctx.home = { dom: h, text: pg }; } }
+      // Dec 4: an opportunity's own page (embarko.ai/challenge, ashoka.edu.in/yif-admissions) is
+      // read and kept: the site's homepage is often about something else.
+      const own = ctx.type === 'opportunity' && hit.url.replace(/\/$/, '') !== 'https://' + h
+        ? { url: hit.url, text: (await readPage(hit.url, 10000)) || hit.pagePreview || '' } : null;
+      if (brandOk(h, item.name, GENERIC_WORDS)) { dom = h; ctx.oppPage = own; }
+      else {
+        const pg = await readPage('https://' + h, 6000);
+        if (pg && nameOnPage(pg, item.name)) { dom = h; ctx.home = { dom: h, text: pg }; ctx.oppPage = own; }
+        else if (own && own.text && nameOnPage(own.text, item.name)) { dom = h; ctx.oppPage = own; }
+      }
     }
   }
   // Shown but never named (Nov 30 gate: "Playlist Curator Platform", "Freelancing App"): identify
@@ -156,7 +172,8 @@ const resolveItem = async (item, ctx) => {
   const searched = dom && dom !== host(item.domain);
   if (dom && dom.includes('.')) {
     const home = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
-    if (searched && home && !EARN_WORDS.test(home) && EARNING_TYPES.has(ctx.type)) dom = '';
+    const oppText = ctx.oppPage && ctx.oppPage.text;
+    if (searched && home && !earnsFor(ctx.type, home) && !(oppText && earnsFor(ctx.type, oppText)) && EARNING_TYPES.has(ctx.type)) dom = '';
   }
   if (dom && dom.includes('.')) {
     const home = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
@@ -164,6 +181,10 @@ const resolveItem = async (item, ctx) => {
       out.official_link = 'https://' + dom + '/';
       out.exists = 'yes';
       sources.push({ url: out.official_link, text: home });
+    }
+    if (ctx.oppPage && ctx.oppPage.text && host(ctx.oppPage.url) === dom) {
+      sources.push({ url: ctx.oppPage.url, text: ctx.oppPage.text });
+      if (out.exists === NF) { out.exists = 'yes'; out.official_link = ctx.oppPage.url; }
     }
     // The post's specific listing first: its own page decides pay, open_now and who can join
     // (Nov 28: DataForce's generic search returned another project's $468 pay).
@@ -201,6 +222,10 @@ const resolveItem = async (item, ctx) => {
     for (let k = sources.length - 1; k >= 0; k--) {
       if (!sources[k].listing && sources[k].url.startsWith(prefix) && sources[k].url !== out.listing_page) sources.splice(k, 1);
     }
+  }
+  // Dec 4: the opportunity's own page can also be its listing (embarko.ai/challenge); read it once.
+  for (let k = sources.length - 1; k >= 0; k--) {
+    if (sources.findIndex((x) => x.url === sources[k].url) < k) sources.splice(k, 1);
   }
   // Pages from an older year than the newest one found (a 2024 program page next to the 2026 one)
   // and user content pages are not sources of facts.
