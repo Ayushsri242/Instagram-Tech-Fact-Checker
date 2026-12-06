@@ -8,6 +8,7 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
+import { findCatches } from './catch';
 import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource, unsupportedOutcome, unconfirmedHeadline } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
@@ -3563,6 +3564,13 @@ export const analyzeReelApi = async (url) => {
   // Dec 5 (headline step A): an unconfirmed headline keeps a reel from a clean TRUE.
   const headClaim = cardResult && cardResult.hybrid === 'TRUE' ? unconfirmedHeadline(normalized.claimChecks) : null;
   if (headClaim) { cardResult.hybrid = 'PARTIALLY_TRUE'; cardResult.headline = 'main claim could not be confirmed: ' + headClaim; }
+  // Dec 5 (catch question): a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
+  if (cardResult && cardResult.hybrid === 'TRUE') {
+    const names = [...new Set([...((claimsData.card && claimsData.card.items) || []).map((i) => i.name), claimsData.tech_name, ...subjectTools(claimsData).map((t) => t.name)].filter(Boolean))];
+    const fc = await findCatches({ card: claimsData.card, checks: normalized.claimChecks, rows: evidence, names, ask: (m, acc) => askCard(apiKey, m, acc) }).catch((e) => ({ catches: [], error: String(e.message || e) }));
+    cardResult.catchCheck = { calls: fc.calls || 0, found: fc.catches.length, ...(fc.error ? { error: fc.error } : {}) };
+    if (fc.catches.length) { cardResult.hybrid = 'PARTIALLY_TRUE'; cardResult.catches = fc.catches; }
+  }
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
 
   await logRun({
