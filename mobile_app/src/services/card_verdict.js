@@ -272,9 +272,25 @@ const listingKey = (url) => {
 
 // Dec 3: Headline's internship was contradicted using a different employer's job ad.
 // With an exact role in scope, only a source for that resolved offer can settle it.
+// Dec 7: the organiser's own site also speaks for its offer. The exact-URL gate discarded 2-4 of 4
+// checks on 7 reels (LangChain's course page, Anthropic's Claude Corps page) because the quote came
+// from another page of the same site. Shared job boards host many employers, so there the
+// employer's path must match too (the Dec 3 case was a different employer's ad).
+const SHARED_BOARD = /(^|\.)(greenhouse\.io|lever\.co|workable\.com|ashbyhq\.com|rippling\.com|smartrecruiters\.com|myworkdayjobs\.com)$/i;
+// Boards whose URL path does not name the employer: only the exact listing counts there.
+const EXACT_ONLY = /(^|\.)(linkedin\.com|indeed\.[a-z.]+|naukri\.com|internshala\.com|wellfound\.com|unstop\.com|glassdoor\.[a-z.]+|foundit\.in|monster\.com)$/i;
+const offerSite = (url) => {
+  const m = String(url || '').match(/^https?:\/\/(?:www\.)?([^/?#]+)(?:\/([^/?#]+))?/i);
+  if (!m) return '';
+  const host = m[1].toLowerCase();
+  if (EXACT_ONLY.test(host)) return '';
+  return SHARED_BOARD.test(host) ? (m[2] ? host + '/' + m[2].toLowerCase() : '') : host;
+};
 export const matchesOfferSource = (listingUrl, sourceUrl) => {
   const key = listingKey(listingUrl);
-  return Boolean(key && key === listingKey(sourceUrl));
+  if (key && key === listingKey(sourceUrl)) return true;
+  const site = offerSite(listingUrl);
+  return Boolean(site && site === offerSite(sourceUrl));
 };
 
 // Hybrid (Nov 30 gate audit): the card checks each named tool/site, the old flow checks the
@@ -292,4 +308,41 @@ export const combineVerdicts = (cardV, oldV, blockTrue = false) => {
   // reels per run (99b9339, Dec 4 fix) and was right on none. The old verdict still decides
   // when the card could not check.
   return cardV;
+};
+
+// Dec 7: the post's checkable promises (free, pay, who can join, fee, hardware, ...) that no card
+// check covered, as "Item: slot". A check counts for the slot when a reason of a matching field exists.
+const SLOT_FIELDS = { cost: ['cost', 'promise'], pay: ['pay', 'users_pay'], who_can_join: ['india', 'age', 'requirements'], cost_to_join: ['cost_to_join'], pays_in: ['pays_in'], needs: ['needs'], license: ['license'], safety: ['safety'], open_now: ['open_now'], payout: ['pays_in'] };
+export const uncheckedPromises = (card) => {
+  const out = [];
+  ((card && card.promises) || []).forEach((p, i) => {
+    const item = ((card && card.items) || [])[i] || {};
+    const seen = new Set((item.reasons || []).map((r) => r.field));
+    for (const slot of Object.keys(p.promises || {})) {
+      const fields = SLOT_FIELDS[slot];
+      if (fields && p.promises[slot] && !fields.some((f) => seen.has(f))) out.push(`${p.name || item.name}: ${slot}`);
+    }
+  });
+  return out;
+};
+
+// Dec 7 (fix 1): the hybrid verdict is decided in ONE place and every step is recorded, so a
+// trace shows which rule set the verdict (stage audit: 9 of 11 right reels were right by luck,
+// and nothing recorded which rule decided). Same order and rules as before; a card that crashed
+// ('ERROR') now counts as "could not check" instead of becoming the verdict.
+export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], catches = null, unchecked = [] }) => {
+  const card = cardV === 'ERROR' ? null : cardV;
+  let v = combineVerdicts(card, oldV, blockTrue);
+  const steps = [{ rule: OPEN(card) ? 'old-flow' : 'card', to: v, why: `card=${cardV || '-'} old=${oldV || '-'}${blockTrue ? ' (unchecked offer)' : ''}` }];
+  const set = (rule, to, why) => { steps.push({ rule, from: v, to, why }); v = to; };
+  const hype = ['TRUE', 'UNVERIFIED'].includes(v) ? unsupportedOutcome(checks) : null;
+  if (hype) set('hype-outcome', 'HYPE', 'promise not supported: ' + hype);
+  // Dec 7: the card could not check what made the user click (free, pay, who can join, fee), so the
+  // old flow's TRUE is not a confirmation of it. Offline (card UNVERIFIED + old TRUE): right 4, wrong 10;
+  // the 10 were labelled PARTIALLY_TRUE or MISLEADING (NVIDIA $125 exam, Contra fees, Kaggle v3-8).
+  if (v === 'TRUE' && OPEN(card) && unchecked.length) set('promise-unchecked', 'PARTIALLY_TRUE', 'could not confirm: ' + unchecked.join('; '));
+  const head = v === 'TRUE' ? unconfirmedHeadline(checks) : null;
+  if (head) set('headline', 'PARTIALLY_TRUE', 'main claim could not be confirmed: ' + head);
+  if (v === 'TRUE' && catches && catches.length) set('catch', 'PARTIALLY_TRUE', catches.map((c) => c.catch).join('; '));
+  return { verdict: v, steps };
 };

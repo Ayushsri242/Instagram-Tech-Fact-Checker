@@ -9,7 +9,7 @@ import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
 import { findCatches } from './catch';
-import { toolVerdict, oppVerdict, combineVerdicts, matchesOfferSource, unsupportedOutcome, unconfirmedHeadline } from './card_verdict';
+import { toolVerdict, oppVerdict, matchesOfferSource, decideVerdict, uncheckedPromises } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
 
@@ -3557,19 +3557,24 @@ export const analyzeReelApi = async (url) => {
   // Dec 4: guardCardHeadline (card TRUE -> UNVERIFIED on any unsupported old claim) removed: it fired
   // on 23 of 97 train+dev reels; the hybrid already lets the old headline check add HYPE.
   // Hybrid (Nov 30): card facts decide bad verdicts, the old headline check can add HYPE. Logged only.
-  if (cardResult) cardResult.hybrid = combineVerdicts(cardResult.verdict, normalized.verdict, Boolean(cardResult.uncheckedOffer || cardResult.uncheckedHeadline));
-  // Dec 4 (step 3): a result promise no source supports keeps a real product from a clean TRUE.
-  const hypeClaim = cardResult && ['TRUE', 'UNVERIFIED'].includes(cardResult.hybrid) ? unsupportedOutcome(normalized.claimChecks) : null;
-  if (hypeClaim) { cardResult.hybrid = 'HYPE'; cardResult.hype = 'promise not supported: ' + hypeClaim; }
-  // Dec 5 (headline step A): an unconfirmed headline keeps a reel from a clean TRUE.
-  const headClaim = cardResult && cardResult.hybrid === 'TRUE' ? unconfirmedHeadline(normalized.claimChecks) : null;
-  if (headClaim) { cardResult.hybrid = 'PARTIALLY_TRUE'; cardResult.headline = 'main claim could not be confirmed: ' + headClaim; }
-  // Dec 5 (catch question): a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
-  if (cardResult && cardResult.hybrid === 'TRUE') {
-    const names = [...new Set([...((claimsData.card && claimsData.card.items) || []).map((i) => i.name), claimsData.tech_name, ...subjectTools(claimsData).map((t) => t.name)].filter(Boolean))];
-    const fc = await findCatches({ card: claimsData.card, checks: normalized.claimChecks, rows: evidence, names, ask: (m, acc) => askCard(apiKey, m, acc) }).catch((e) => ({ catches: [], error: String(e.message || e) }));
-    cardResult.catchCheck = { calls: fc.calls || 0, found: fc.catches.length, ...(fc.error ? { error: fc.error } : {}) };
-    if (fc.catches.length) { cardResult.hybrid = 'PARTIALLY_TRUE'; cardResult.catches = fc.catches; }
+  // Dec 4 (step 3) hype rule, Dec 5 headline step A and catch question: all decided in decideVerdict
+  // (card_verdict.js), which records every step in card.decision.
+  if (cardResult) {
+    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult) };
+    let d = decideVerdict(inputs);
+    // Catch question: a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
+    if (d.verdict === 'TRUE') {
+      const names = [...new Set([...((claimsData.card && claimsData.card.items) || []).map((i) => i.name), claimsData.tech_name, ...subjectTools(claimsData).map((t) => t.name)].filter(Boolean))];
+      const fc = await findCatches({ card: claimsData.card, checks: normalized.claimChecks, rows: evidence, names, ask: (m, acc) => askCard(apiKey, m, acc) }).catch((e) => ({ catches: [], error: String(e.message || e) }));
+      cardResult.catchCheck = { calls: fc.calls || 0, found: fc.catches.length, ...(fc.error ? { error: fc.error } : {}) };
+      if (fc.catches.length) { cardResult.catches = fc.catches; d = decideVerdict({ ...inputs, catches: fc.catches }); }
+    }
+    cardResult.hybrid = d.verdict;
+    cardResult.decision = d.steps;
+    for (const s of d.steps) {
+      if (s.rule === 'hype-outcome') cardResult.hype = s.why;
+      if (s.rule === 'headline') cardResult.headline = s.why;
+    }
   }
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
 
