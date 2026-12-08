@@ -8,7 +8,9 @@ import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
+import { quoteInPassage, numbersAgree } from './quoteMatch';
 import { findCatches } from './catch';
+import { officialSpec, sourceKind, postShingles, echoShare, ACHIEVEMENT } from './sources';
 import { toolVerdict, oppVerdict, matchesOfferSource, decideVerdict, uncheckedPromises } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
@@ -1864,6 +1866,8 @@ export const topChunks = (chunks, query, k = 4, perUrl = 2) => {
 // status/source/quote/search filled from the focused call. Only claims whose
 // index is in `only` (default: all) are sent.
 const CLAIM_ANSWER_TOKENS = 1200;
+// Dec 7 (step A): majority-of-3 votes on main claims + catch question tried and removed: on 19 unstable
+// reels x2 runs, verdict flips 7/19 with votes vs 5/19 without, right 18 vs 19/38, +19 s per reel.
 // A search engine's result list is not a page about the claim: its titles often
 // echo the post's own words (Nov 27: "FreeUp has low competition" was
 // "supported" by a duckduckgo result title).
@@ -1872,7 +1876,13 @@ export const SEARCH_PAGE = /duckduckgo\.com|bing\.com\/search|google\.[a-z.]+\/s
 const PASSAGE_IDS = 'abcdefghijkl';
 
 export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post = {}, only = null) => {
-  const chunks = chunkRows((rows || []).filter((r) => !SEARCH_PAGE.test(String((r && r.url) || ''))));
+  // Dec 7 (fix 2): every passage carries its source kind. Reel mirrors are dropped; another site's
+  // passage that mostly repeats the post is the post again, not a check of it.
+  const spec = post.official || officialSpec({});
+  const postSh = postShingles(post.postText || '');
+  const chunks = chunkRows((rows || []).filter((r) => !SEARCH_PAGE.test(String((r && r.url) || ''))))
+    .map((ch) => Object.assign(ch, { kind: sourceKind(ch.row.url, spec) }))
+    .filter((ch) => ch.kind !== 'mirror' && !(ch.kind !== 'official' && echoShare(ch.text, postSh) >= 0.6));
   const names = subjectTools(claimsData || {}).map((t) => t.name).filter(Boolean).join(' ');
   const payWords = post.money ? ' pay paid per hour earn payout $ ₹ minimum scam' : '';
   // Nov 27: in a money post listing several platforms, the top 4 passages for
@@ -1883,9 +1893,17 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
   const plats = post.money ? (post.listPlatforms || []).filter((p) => flatKey(p).length >= 3).slice(0, 6) : [];
   const keyOf = (p) => flatKey(p).slice(0, 8);
   const aboutPlat = (p) => (ch) => flatKey(String(ch.row.url || '') + ' ' + String(ch.row.title || '') + ' ' + ch.text).includes(keyOf(p));
+  // Dec 7 (fix 2): the official page gets a seat. Saved prompts: in 719 of 1433 supported answers no
+  // official passage was among the claim's passages. Up to 2 of 4 (1 of 2 for a side claim) are the
+  // best official passages; the rest are the best of all pages, as before.
+  const withOfficial = (picked, query, k) => {
+    const off = topChunks(chunks.filter((ch) => ch.kind === 'official'), query, Math.min(2, Math.ceil(k / 2)));
+    const rest = picked.filter((ch) => !off.includes(ch));
+    return [...off, ...rest].slice(0, Math.max(k, picked.length));
+  };
   const pick = (c) => {
     const k = c.main === false ? 2 : 4;
-    if (plats.length < 2) return topChunks(chunks, c.claim + ' ' + names + payWords, k);
+    if (plats.length < 2) return withOfficial(topChunks(chunks, c.claim + ' ' + names + payWords, k), c.claim + ' ' + names + payWords, k);
     const own = plats.filter((p) => flatKey(c.claim).includes(keyOf(p)));
     if (own.length === 1) {
       const mine = chunks.filter(aboutPlat(own[0]));
@@ -1907,11 +1925,13 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
   const ask = (list) => {
     const body = list.map((it, n) => [
       `Claim ${n + 1} (${it.c.main === false ? 'side' : 'main'}): ${it.c.claim}`,
-      ...(it.passages.length ? it.passages.map((p, j) => `  [${n + 1}${PASSAGE_IDS[j]}] (${String(p.row.url || '').split('/')[2] || 'page'}) ${p.text}`) : ['  (no passage matched)']),
+      ...(it.passages.length ? it.passages.map((p, j) => `  [${n + 1}${PASSAGE_IDS[j]}] (${String(p.row.url || '').split('/')[2] || 'page'}${p.kind === 'official' ? ', OFFICIAL' : ''}) ${p.text}`) : ['  (no passage matched)']),
     ].join('\n')).join('\n\n');
     const prompt = [
       'Check each claim from a social media tech post ONLY against the passages listed under it. Your own memory is older than the post: never use it.',
       'A quote must address the same entity, specific offer, audience, time and conditions as the claim. A different employer, job or benchmark cannot settle it. A creator or vendor benchmark is evidence for that benchmark only.',
+      // Dec 7 (fix 2): an "quote the OFFICIAL passage" preference line was tried and removed: on 32 lost
+      // claims re-asked twice it gave 19/32 supported vs 28/32 without it. OFFICIAL tags on passages stay.
       'Post subject: ' + ((claimsData && claimsData.tech_name) || names || 'unknown') + (post.money ? ' (money / side-hustle post: the question is whether the pay and payout claims hold)' : ''),
       '',
       body,
@@ -1951,14 +1971,17 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
     ], { job: 'claims', json: true, temperature: 0, maxTokens: CLAIM_ANSWER_TOKENS, accept: (d) => d && Array.isArray(d.checks) });
   };
   // One answer, checked: the quote must really be in the passage it names.
-  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9$₹%]+/g, ' ').trim();
   const read = (list, a) => {
     const it = list[Number(a && a.claim) - 1];
     if (!it) return null;
     const status = ['supported', 'contradicted', 'exaggerated'].includes(a.status) ? a.status : 'not_found';
     const m = String(a.passage || '').match(/(\d+)([a-l])/i);
     const p = m && Number(m[1]) - 1 === list.indexOf(it) ? it.passages[PASSAGE_IDS.indexOf(m[2].toLowerCase())] : null;
-    const ok = status !== 'not_found' && p && a.quote && norm(p.text).includes(norm(a.quote));
+    // Dec 7 (fix 3 step 1): "..." pieces checked one by one (quoteMatch.js); the old exact check
+    // dropped 26 of 315 judge-exam answers that were right.
+    const ok = status !== 'not_found' && p && a.quote && quoteInPassage(a.quote, p.text)
+      // Step 2: "supported" whose quote states a different number than the claim (888 vs 1,494).
+      && (status !== 'supported' || numbersAgree(it.c.claim, a.quote));
     return { it, status: ok ? status : 'not_found', a, p };
   };
   const res = await ask(items);
@@ -1969,6 +1992,13 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
     const r = read(items, a);
     if (!r) continue;
     const target = out[r.it.i];
+    // Dec 7 (fix 2): an award, ranking, speed-up or adoption figure that only the maker's own page
+    // states is the maker's claim, not a confirmation ("Champion of ... online qualifier" in a README).
+    if (r.status === 'supported' && r.p.kind === 'official' && ACHIEVEMENT.test(String(r.it.c.claim || ''))) {
+      Object.assign(target, { status: 'not_found', makerClaim: r.a.quote, verified: false });
+      delete target.quote; delete target.source; delete target.url;
+      continue;
+    }
     if (r.status !== 'not_found') {
       Object.assign(target, { status: r.status, quote: r.a.quote, source: 'passage', url: r.p.row.url, verified: true });
       changed += 1;
@@ -1999,7 +2029,9 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       }
     }
   }
-  return { checks: out, used: items.length, changed, doubted, chunks: chunks.length };
+  const official = chunks.filter((ch) => ch.kind === 'official').length;
+  const makerClaims = out.filter((c) => c.makerClaim).length;
+  return { checks: out, used: items.length, changed, doubted, chunks: chunks.length, official, makerClaims };
 };
 
 const synthesizeFactCheck = (apiKey, transcript, ocrText, claimsData, evidence, coverage, keptRows, post = {}) => {
@@ -3357,7 +3389,15 @@ export const analyzeReelApi = async (url) => {
   // Nov 27 dev run: OpenTrain AI + one passing mention counted as a list.
   const listPlatforms = money ? subjectTools(claimsData).map((t) => String(t.name || '').trim()).filter((n) => n && !PAYMENT_RE.test(n)) : [];
   const perPlatform = listPlatforms.length >= 2;
-  const judgeOpts = { author: media.author, money, platforms, news, subjectSlug: subject.slug, listPlatforms };
+  // Dec 7 (fix 2): the post's own sites and repos, so each page can be marked official or not.
+  const ownTools = subjectTools(claimsData);
+  const ownItems = (claimsData.card && claimsData.card.items) || [];
+  const official = officialSpec({
+    domains: [...ownTools.map((t) => t.domain_url), ...ownItems.map((i) => i.domain)].filter((d) => d && d !== 'null'),
+    repos: [subject.slug, ...ownTools.map((t) => t.github_repo), ...printedGithubSlugs(ocrText)].filter((r) => r && r !== 'null'),
+    names: [...ownTools.map((t) => t.name), ...ownItems.map((i) => i.name)],
+  });
+  const judgeOpts = { author: media.author, money, platforms, news, subjectSlug: subject.slug, listPlatforms, official, postText: [media.caption, ocrText, transcript].join(' ') };
   let report = await synthesizeFactCheck(apiKey, transcript, ocrText, claimsData, evidence, coverage, kept, judgeOpts);
   lap('synthesis');
   log('STAGE 3 RAW REPORT', report);
@@ -3379,7 +3419,7 @@ export const analyzeReelApi = async (url) => {
     const r1 = await checkClaimsFocused(apiKey, report.claim_checks, evidence, claimsData, judgeOpts).catch((e) => { console.warn('per-claim check failed', e && e.message); return null; });
     if (r1) {
       report.claim_checks = r1.checks;
-      secondRound = `Per-claim: ${r1.used} claims over ${r1.chunks} passages, ${r1.changed} settled${r1.doubted ? `, ${r1.doubted} negative dropped on a second ask` : ''}`;
+      secondRound = `Per-claim: ${r1.used} claims over ${r1.chunks} passages, ${r1.changed} settled${r1.doubted ? `, ${r1.doubted} negative dropped on a second ask` : ''}, ${r1.official} official passages${r1.makerClaims ? `, ${r1.makerClaims} maker-only claims not counted` : ''}`;
       log('PER-CLAIM CHECKS', r1.checks);
     }
     lap('per-claim');
