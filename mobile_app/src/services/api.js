@@ -10,7 +10,9 @@ import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
 import { quoteInPassage, numbersAgree } from './quoteMatch';
 import { findCatches } from './catch';
+import { limitLinesFirst, limitLines, ownBrandPage, limitLinesOn, postLimitLines } from './limitLines';
 import { officialSpec, sourceKind, postShingles, echoShare, ACHIEVEMENT } from './sources';
+import { dropUnstatedPromises } from './valueEvidence';
 import { toolVerdict, oppVerdict, matchesOfferSource, decideVerdict, uncheckedPromises } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
@@ -385,14 +387,78 @@ export const payLinesFirst = (rows, platforms, claimsData) => {
   }
 };
 
-// The claims every run checks, in post order: the extraction's own list
-// (cached, so the same each run). Short labels ("79K stars", "LIVE 31 NODES")
-// are skipped; 4 at most, so the per-claim check stays small.
-export const fixedClaims = (claimsData) => {
-  const words = (c) => String(c || '').trim().split(/\s+/).filter((w) => /[a-z]{2,}/i.test(w)).length;
-  const from = ((claimsData && claimsData.claimed_features) || []).filter((c) => words(c) >= 3);
-  const tools = ((claimsData && claimsData.tools) || []).map((t) => t && t.claim).filter((c) => words(c) >= 3);
-  return [...new Set([...from, ...tools].map((c) => String(c).trim()))].slice(0, 4);
+// Dec 8 (fix B): what limitLines.js needs: the post text (own-page test), its promises, product names.
+export const limitLineOpts = (claimsData, postText) => {
+  const items = (claimsData && claimsData.card && claimsData.card.items) || [];
+  const promiseText = [
+    ...items.flatMap((i) => Object.values(i.promises || {}).filter((v) => v && typeof v !== 'object')),
+    ...fixedClaims(claimsData || {}),
+  ].join(' ');
+  // Only the card's item names are not promise words. Tool names stay (Dec 8 replay: excluding them
+  // dropped "Ollie ... only available on the cloud version" and "OpenCode and Codex executors").
+  const names = items.map((i) => i.name).filter(Boolean).map(String);
+  return { postText, promiseText, names };
+};
+
+// The claims every run checks: the extraction's own list (cached, so the same each run); 4 at most,
+// so the per-claim check stays small. The first one is the headline (the extractor puts it first).
+// Dec 8 (step 1, F1), measured on the extraction exam (30 train reels, key click promises mapped to
+// extracted claims by 3 grader runs, selection scored by code): old rule 56/81 click promises checked,
+// headline 22/30 -> now 62/81, 25/30, same 4 claims per reel; 6 gained, 0 lost.
+// - Figures count as words: "Pays $18,000 a month" (R27's headline) was dropped as a 2-word label.
+// - Post order kept (the extractor puts the headline first); trivia goes last and is never the headline
+//   (stars, versions, release dates, badges, "built in Rust"); a repeat of an earlier claim's template
+//   ("Pay rate $80 for 25-49 objects") goes after the other claims; a claim said twice is kept once.
+// - Short labels (2 words) only with a figure or a key promise word ("MIT licensed", "Free certificate").
+// Tried and dropped: ranking seats by type (pay/free/licence first) - 7 gained, 7 lost (feature promises
+// pushed out by claims that merely contain a key word).
+const KEY_PROMISE = /\bfree\b|\$0\b|\bno (?:card|credit card|api key|account|sign-?up|login|fees?|commission|degree|experience)\b|open[- ]?source|licen[cs]e|\bMIT\b|apache|\bGPL|\brequire[sd]?\b|\bneeds?\b|\bremote\b|\bglobal\b|worldwide|\bGPU\b|VRAM|\bRAM\b|offline|locally|paid plan|subscription|premium|credits?\b|deadline|stipend|fellowship|fully funded|scholarship/i;
+const TRIVIA = /\d[\d.,]*\s*k?\+?\s*(?:stars?|forks?|downloads?|followers?|views?|likes?|watching|watchers?)\b|\b(?:stars?|forks?)\s*:?\s*\d|\b(?:built|written) (?:in|with)\b|\bavailable on\b|\b(?:released|accepted|published|launched) (?:on|by|in|at)\b|\b(?:release|version)\s*v?\d|\bv\d+(?:\.\d+)+\b|\bis from (?:19|20)\d\d\b|\bcodecov\b|\bcoverage\b|\bdiscord\b[^.]*\d|\d+\s+online\b/i;
+// Years, dates and version numbers are not figures a viewer acts on.
+const hasFigure = (c) => /\d/.test(String(c).replace(/\b(?:19|20)\d\d(?:[.\-/]\d{1,2}){0,2}\b|\bv?\d+(?:\.\d+){2,}\b/g, ''));
+export const fixedClaims = (claimsData, cap = 4) => {
+  const tokens = (c) => String(c || '').toLowerCase().split(/[^a-z0-9$₹%]+/).filter((w) => /[a-z0-9]/.test(w));
+  const rank = (c) => (TRIVIA.test(c) ? 3 : 0);
+  const keyWord = (c) => PAY_CLAIM.test(c) || ELIGIBILITY_CLAIM.test(c) || KEY_PROMISE.test(c);
+  // A call to action ("Comment EYES to get the setup kit", "link in bio") is not a claim anyone can check.
+  const CTA = /\bcomment(?:ing)?\b|\bDMs?\b|link in (?:the |my )?bio|\bin the comments?\b|\bfollow (?:me|us|for|@)|\bsave this\b/i;
+  // 3+ words with letters, or a short pay/free/licence/eligibility claim ("Pays $18,000 a month", "MIT licensed").
+  // A figure alone does not make a claim: "within 14 days", "3 underrated platforms" (DgCEx2, F2b replay).
+  const letterWords = (c) => tokens(c).filter((w) => /[a-z]{2,}/.test(w)).length;
+  const keep = (c) => !CTA.test(c) && (letterWords(c) >= 3 || (tokens(c).length >= 2 && keyWord(c)));
+  // Same figures and mostly the same words = the same claim said twice ("Get paid $2,500 to watch..." /
+  // "Pays $2,500 to watch...").
+  const figs = (ts) => ts.filter((w) => /\d/.test(w)).sort().join(' ');
+  const twice = (a, b) => {
+    const A = new Set(a), B = new Set(b);
+    const inter = [...A].filter((w) => B.has(w)).length;
+    return figs(a) === figs(b) && (inter / new Set([...a, ...b]).size >= 0.6 || inter === Math.min(A.size, B.size));
+  };
+  const kept = [];
+  const families = new Set();
+  const pool = [];
+  // F2: the post's click promises (with their limits) come first, then the claim list.
+  const clicks = (claimsData && Array.isArray(claimsData.click_promises)) ? claimsData.click_promises : [];
+  [...clicks, ...((claimsData && claimsData.claimed_features) || [])].forEach((c, i) => {
+    const t = String(c || '').trim();
+    const ts = tokens(t);
+    if (!t || !keep(t) || kept.some((k) => twice(k, ts))) return;
+    kept.push(ts);
+    // A repeat of an earlier claim's template (same words, other figures) ranks half a step lower:
+    // it still beats weaker claims ("Pay rate $80 for 25-49 objects" before "Potential to become a reviewer").
+    const family = tokens(t).filter((w) => !/\d/.test(w)).join(' ');
+    pool.push({ t, i, r: rank(t) + (families.has(family) ? 0.5 : 0) });
+    families.add(family);
+  });
+  // The extractor's first claim stays the headline unless it is trivia ("yt-dlp has 211k stars").
+  const pin = pool.length && pool[0].r < 3 ? 1 : 0;
+  const out = pool.slice(0, pin);
+  const rest = pool.slice(pin).sort((a, b) => a.r - b.r || a.i - b.i);
+  for (const x of rest) if (out.length < cap) out.push(x);
+  // A tool's role line ("Hosts the model weights") only when the post's own claims run out.
+  const lines = ((claimsData && claimsData.tools) || []).map((t) => t && String(t.claim || '').trim()).filter((c) => c && tokens(c).length >= 3);
+  for (const t of lines) if (out.length < cap && !kept.some((k) => twice(k, tokens(t)))) { out.push({ t }); kept.push(tokens(t)); }
+  return out.map((x) => x.t);
 };
 // The judge's claim_checks laid onto the fixed list: same claims, same order.
 // A check the judge wrote for a fixed claim keeps its status and quote;
@@ -724,7 +790,8 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
       ...(v.uncheckedOffer ? { uncheckedOffer: true } : {}),
       promises: (card.items || []).map((i) => ({ name: i.name, promises: i.promises || {}, listing: i.listing || null })),
       not_checkable: card.not_checkable || [], stats: filled.stats, search: health, search_note: searchNote,
-      backup_model: /qwen/i.test(modelsUsed.card || ''), ms: Date.now() - t0 };
+      backup_model: /qwen/i.test(modelsUsed.card || ''), ms: Date.now() - t0,
+      ...(filled.ownPages && filled.ownPages.length ? { ownPages: filled.ownPages } : {}) };
   } catch (e) {
     console.warn('Card flow failed: ' + e.message);
     return { type: card.type, verdict: 'ERROR', error: String(e.message || e).slice(0, 300), ms: Date.now() - t0 };
@@ -839,6 +906,7 @@ export const mergeExtractions = (results) => {
     is_multi_tool: true,
     tools,
     claimed_features: claims,
+    click_promises: [...new Set(results.flatMap((r) => (r && Array.isArray(r.click_promises) ? r.click_promises : [])).map((c) => String(c).trim()).filter(Boolean))].slice(0, 4),
     search_queries: queries,
   };
 };
@@ -1050,7 +1118,19 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     '8. Keep the answer compact: leave out any field you would set to null, and keep each tool\'s "claim" to one short sentence (under 15 words). Long lists must still be complete.',
     '9. post_topic - what the post is ABOUT: "tech" = software, AI tools or models, apps, websites or online services, programming, gadgets, AND tech news (a model release such as "Claude released a new model", company announcements, product launches) even with no repo or link; "money" = ways to earn money or get paid/funded (side hustles, sites that pay, freelancing, job vacancies including government jobs, scholarships, fellowships, internships); "other" = clearly not tech or earning: health, fitness, food, beauty, relationships, entertainment, comics, general news, government statistics, shopping deals, life advice. If unsure, use "tech".',
     '10. For each tool give "role": "subject" if a claim is ABOUT it (its offer, price, pay, release, feature, job), "mention" if it is only named in passing ("works with Codex", "better than ChatGPT", "paid via PayPal"). And "check": what exactly must be verified about it, in under 8 words, keeping figures ("1 million free tokens offer", "pays $40 per hour", "new open-source release", "hiring interns", "runs without a GPU"). Fame does not matter: a famous tool is a subject when the claim is about it.',
-    '11. "card" - the post\'s promises sorted into fixed slots:',
+    // Dec 8 (step 1, F2): extraction exam - 29 of 81 click promises were checked with their limits lost
+    // ("up to $70" -> "Paid $70", "earn in dollars" -> "earn", "per approved task" dropped) and the headline
+    // was checked with its scope in only 13 of 30 reels. One field for exactly what the viewer acts on.
+    // F2b (Dec 8, train replay of F2: exact 43 -> 36/72): the first wording gave instructions ("Use X to...",
+    // "View the incidents...") the judge cannot verify and our wording rules miss, bundled several facts in one
+    // sentence (headline never confirmed), merged pay tiers into a range, and invented promises for news posts.
+    '11. "click_promises": the 1 to 4 promises that make a viewer act on this post (install, sign up, apply, pay, spend time on it), the most important first - the headline promise is number 1. Rules for each one:',
+    '   - a STATEMENT of fact that a web page could confirm or deny, with the tool, platform or opportunity as its subject ("GoFractional pays up to $70 an hour for try-out work", "Promptfoo is free and open source") - never an instruction or invitation ("Get paid...", "Use X to...", "Apply for...", "View...", "Learn...").',
+    '   - ONE fact: a different fact (a second figure, a second feature, open source + speed) is its own promise or is left out. Separate figures the post gives (pay tiers, plans) stay separate - never merge them into a range.',
+    '   - COPY every limit word that belongs to that fact: "up to", "per approved task", "per hour", "in dollars", "for 8 weeks", "free tier", "only for students", "from India", "in beta", "in its own benchmark". Never round or soften a figure. Write it in English (translate Hindi words).',
+    '   - not trivia (stars, "built in Rust", release dates, version numbers), not the creator\'s opinions ("best", "insane"), not calls to action (comment, DM, follow, link in bio).',
+    '   - a post that only reports news or explains a topic, with nothing to use, join or apply for, has NO click promises: give [].',
+    '12. "card" - the post\'s promises sorted into fixed slots:',
     '   type: "tool" (one software tool, app, repo, model or website to USE), "tool_list" (several tools), "workflow" (a how-to built from tools, e.g. an n8n automation), "gig" (ONE platform that pays people for tasks or freelance work), "gig_list" (several such platforms), "opportunity" (a specific fellowship, scholarship, internship, job opening or government job vacancy, course, program, contest or paid offer to apply for - even when it is from a tech company or about AI, or not about tech at all), "income_claim" (a headline earning figure, e.g. "earn 3 lakh/month training AI", with or without platforms), "news" (an event or announcement), "other" (not tech, not earning).',
     '   items: each tool / platform / opportunity the post is ABOUT (role subject), in post order - EVERY one, however long the list (each site the post names is its own item; job cards of one platform are ONE item, the platform). Each item: {"name", "github_repo", "domain", "listing", "promises"}. name = the own name of the platform or tool as the post shows it (keep an OCR misspelling such as "Scnibie" rather than invent one), never a description like "Transcription Platform" or "AI jobs". listing = the exact title of the ONE specific job, project, program or contest the post shows for that item, copied as written ("Plumeria - Voice Message Collection Project", "AI Quality Analyst (Hindi)"); leave it out when the post is about the platform in general.',
     '   promises: only slots the post actually promises; leave out every slot it does not mention. Tool slots: cost (free, price, "no API key"), license ("open source"), what_it_does (main features it claims), needs (hardware, OS, "runs on any laptop", "no GPU"), safety ("safe", "official", "no ban"), replaces ("replaces ElevenLabs", "better than Cursor", "works like X"). Earning/opportunity slots: pay (the figure and unit), pays_in (cash, gift cards, points, products), who_can_join ("anyone", "students", "no experience", "from India", "no matter your skill"), cost_to_join ("free to join"), open_now ("hiring now", "spots left"), payout (PayPal, UPI, "instant withdrawal"), deadline.',
@@ -1072,7 +1152,7 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
     ] : []),
     '',
     'Respond ONLY with valid JSON in this exact structure:',
-    '{"post_topic":"tech","tech_name":"Primary title or main tool/website name","is_multi_tool":true,"tools":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain_url":"domain.com or null","pip_command":"pip install ... or null","claim":"Core feature or claim stated","role":"subject","check":"what to verify"}],"claimed_features":["claim 1","claim 2"],"search_queries":["query 1","query 2"],"card":{"type":"tool","items":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain":"domain.com or null","listing":"exact listing title or null","promises":{"cost":"post words"},"claims_secret":false}],"not_checkable":["post words"],"ignored":["phrase"],"motive":"none"}}',
+    '{"post_topic":"tech","tech_name":"Primary title or main tool/website name","is_multi_tool":true,"tools":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain_url":"domain.com or null","pip_command":"pip install ... or null","claim":"Core feature or claim stated","role":"subject","check":"what to verify"}],"claimed_features":["claim 1","claim 2"],"click_promises":["headline promise with its limits"],"search_queries":["query 1","query 2"],"card":{"type":"tool","items":[{"name":"Tool or Website Name","github_repo":"owner/repo or null","domain":"domain.com or null","listing":"exact listing title or null","promises":{"cost":"post words"},"claims_secret":false}],"not_checkable":["post words"],"ignored":["phrase"],"motive":"none"}}',
   ].join('\n');
   };
 
@@ -1103,6 +1183,16 @@ const extractClaims = async (apiKey, transcript, ocrText) => {
   }
   if (parts.length > 1) setJobNote(null);
   const data = results.length === 1 ? results[0] : mergeExtractions(results);
+  // A click promise is the model's sentence, so code checks it: every figure in it must be in the post
+  // (commas and spaces ignored; "1 lakh" / "18K" may be written out either way); one that brings a figure
+  // of its own is dropped.
+  if (Array.isArray(data.click_promises)) {
+    const flat = (s) => String(s || '').toLowerCase().replace(/(\d)[,\s](?=\d)/g, '$1');
+    const postNums = new Set((flat(transcript + ' ' + ocrText).match(/\d+(?:\.\d+)?/g) || []).map(Number));
+    const inPost = (n) => [1, 1e3, 1e5, 1e6, 1e-3, 1e-5, 1e-6].some((m) => postNums.has(Math.round(n * m * 1e6) / 1e6));
+    data.click_promises = data.click_promises.filter((c) => typeof c === 'string' && c.trim() &&
+      (flat(c).match(/\d+(?:\.\d+)?/g) || []).every((n) => inPost(Number(n)))).slice(0, 4);
+  }
 
   // Card check (CARD_DESIGN.md 11 A2-A3): drop slot values the post never says,
   // and re-ask once for phrases code found that no slot holds. Only the card is
@@ -1866,6 +1956,8 @@ export const topChunks = (chunks, query, k = 4, perUrl = 2) => {
 // status/source/quote/search filled from the focused call. Only claims whose
 // index is in `only` (default: all) are sent.
 const CLAIM_ANSWER_TOKENS = 1200;
+// Dec 8: per-point judge (see checkClaimsFocused). ASSAY_OLD_JUDGE=1 = old judge, for paired measurement only.
+const pointsJudge = () => !(typeof process !== 'undefined' && process.env && process.env.ASSAY_OLD_JUDGE === '1');
 // Dec 7 (step A): majority-of-3 votes on main claims + catch question tried and removed: on 19 unstable
 // reels x2 runs, verdict flips 7/19 with votes vs 5/19 without, right 18 vs 19/38, +19 s per reel.
 // A search engine's result list is not a page about the claim: its titles often
@@ -1882,7 +1974,7 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
   const postSh = postShingles(post.postText || '');
   const chunks = chunkRows((rows || []).filter((r) => !SEARCH_PAGE.test(String((r && r.url) || ''))))
     .map((ch) => Object.assign(ch, { kind: sourceKind(ch.row.url, spec) }))
-    .filter((ch) => ch.kind !== 'mirror' && !(ch.kind !== 'official' && echoShare(ch.text, postSh) >= 0.6));
+    .filter((ch) => ch.kind !== 'mirror' && ch.kind !== 'repost' && !(ch.kind !== 'official' && echoShare(ch.text, postSh) >= 0.6));
   const names = subjectTools(claimsData || {}).map((t) => t.name).filter(Boolean).join(' ');
   const payWords = post.money ? ' pay paid per hour earn payout $ ₹ minimum scam' : '';
   // Nov 27: in a money post listing several platforms, the top 4 passages for
@@ -1901,7 +1993,19 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
     const rest = picked.filter((ch) => !off.includes(ch));
     return [...off, ...rest].slice(0, Math.max(k, picked.length));
   };
+  // Dec 8 (fix B2): an "Official limit lines" block (limitLines.js) that shares a word with the claim
+  // gets one seat of its own. Replay (13 reels): the lines reached the rows but lost the keyword ranking
+  // ("supports OpenCode and Codex executors" never reached "works with Claude Code and Codex").
+  const nameTerms = new Set(termsOf(names));
+  const limitChunks = (rows || []).filter((r) => r && /^Official limit lines:/.test(r.pagePreview || ''))
+    .map((r) => ({ row: r, text: String(r.pagePreview).split(' || ')[0], kind: sourceKind(r.url, spec), limit: true }));
   const pick = (c) => {
+    const out = pickRanked(c);
+    const words = new Set(termsOf(c.claim).filter((w) => w.length >= 4 && !nameTerms.has(w)));
+    const lim = limitChunks.find((ch) => !out.some((o) => o.row === ch.row && o.text.startsWith('Official limit lines:')) && termsOf(ch.text).some((w) => words.has(w)));
+    return lim ? [...out, lim].slice(0, PASSAGE_IDS.length) : out;
+  };
+  const pickRanked = (c) => {
     const k = c.main === false ? 2 : 4;
     if (plats.length < 2) return withOfficial(topChunks(chunks, c.claim + ' ' + names + payWords, k), c.claim + ' ' + names + payWords, k);
     const own = plats.filter((p) => flatKey(c.claim).includes(keyOf(p)));
@@ -1936,11 +2040,23 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       '',
       body,
       '',
-      'For each claim give "status":',
-      '- "supported": a passage states it;',
-      '- "contradicted": a passage states otherwise (paid when the post says free, pay far below the claim, not open source, needs a big GPU);',
-      '- "exaggerated": real, but a passage shows it is much smaller or narrower than the post says;',
-      '- "not_found": no passage settles it. Use this freely; not mentioned is never contradicted.',
+      // Dec 8 grounding audit (train, 256 answers): 46% of judge answers were not proven by their own quote,
+      // mostly one related quote accepted for a claim with several points ("free" + "improves itself" +
+      // "every time"). The judge now splits each claim into points and quotes each; code sets the claim status.
+      // While measuring: ASSAY_OLD_JUDGE=1 (runner only) asks the old one-status-per-claim way.
+      ...(pointsJudge() ? [
+        'First split each claim into its separate checkable points: every number, price or "free", scope word (every, any, all, unlimited, offline, for everyone), who or where it is for, and what it does. Then give each point a "status":',
+        '- "supported": the quote, read alone, states this exact point. A quote showing the tool exists or has some feature does not prove "free", "offline", "every time" or "for everyone";',
+        '- "contradicted": the quote states otherwise (paid when the post says free, pay far below the claim, not open source, needs a big GPU);',
+        '- "exaggerated": real, but the quote shows it is much smaller or narrower than the post says;',
+        '- "not_found": no passage settles this point. Use this freely; not mentioned is never contradicted.',
+      ] : [
+        'For each claim give "status":',
+        '- "supported": a passage states it;',
+        '- "contradicted": a passage states otherwise (paid when the post says free, pay far below the claim, not open source, needs a big GPU);',
+        '- "exaggerated": real, but a passage shows it is much smaller or narrower than the post says;',
+        '- "not_found": no passage settles it. Use this freely; not mentioned is never contradicted.',
+      ]),
       // Nov 25 (run 45560207568): "/V1" vs "/v1" was called exaggerated (mesh-llm
       // went HYPE); one repo's 105k stars "contradicted" 405k for 7 repos; "$10 a
       // month" "contradicted" "replaces a $140 tool".
@@ -1961,19 +2077,26 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       'Pay that goes only to top winners, ranked users or contest prizes, when the post says doing the task pays, is "exaggerated", not contradicted.',
       'A currency conversion of the same pay ("approx. ₹1,400/hour" for "$15/hour") is "supported" when it is within about 15% at today\'s rate (1 USD is about 84-90 INR); it is never "contradicted" for the rate used.',
     ] : []),
-      'Non-not_found answers carry "passage" (e.g. "2b") and "quote": 4-25 words copied exactly from that passage.',
-      'not_found answers carry "search": one 3-8 word web search that would find the page settling it.',
-      'Return ONLY JSON: {"checks":[{"claim":1,"status":"supported","passage":"1a","quote":"exact words"},{"claim":2,"status":"not_found","search":"tool pay per hour reddit"}]}',
+      ...(pointsJudge() ? [
+        'Non-not_found points carry "passage" (e.g. "2b") and "quote": 4-25 words copied exactly from that passage.',
+        'Each claim with any not_found point carries "search": one 3-8 word web search that would find the page settling it.',
+        'Return ONLY JSON: {"checks":[{"claim":1,"points":[{"point":"is free","status":"supported","passage":"1a","quote":"exact words"},{"point":"works offline","status":"not_found"}],"search":"tool offline mode"}]}',
+      ] : [
+        'Non-not_found answers carry "passage" (e.g. "2b") and "quote": 4-25 words copied exactly from that passage.',
+        'not_found answers carry "search": one 3-8 word web search that would find the page settling it.',
+        'Return ONLY JSON: {"checks":[{"claim":1,"status":"supported","passage":"1a","quote":"exact words"},{"claim":2,"status":"not_found","search":"tool pay per hour reddit"}]}',
+      ]),
     ].join('\n');
     return callGroq(apiKey, [
       { role: 'system', content: 'You are a precise fact checker. Output strictly valid JSON.' },
       { role: 'user', content: prompt },
-    ], { job: 'claims', json: true, temperature: 0, maxTokens: CLAIM_ANSWER_TOKENS, accept: (d) => d && Array.isArray(d.checks) });
+    ], { job: 'claims', json: true, temperature: 0, maxTokens: pointsJudge() ? 2 * CLAIM_ANSWER_TOKENS : CLAIM_ANSWER_TOKENS, accept: (d) => d && Array.isArray(d.checks) });
   };
   // One answer, checked: the quote must really be in the passage it names.
   const read = (list, a) => {
     const it = list[Number(a && a.claim) - 1];
     if (!it) return null;
+    if (Array.isArray(a.points) && a.points.length) return readPoints(list, it, a);
     const status = ['supported', 'contradicted', 'exaggerated'].includes(a.status) ? a.status : 'not_found';
     const m = String(a.passage || '').match(/(\d+)([a-l])/i);
     const p = m && Number(m[1]) - 1 === list.indexOf(it) ? it.passages[PASSAGE_IDS.indexOf(m[2].toLowerCase())] : null;
@@ -1983,6 +2106,29 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       // Step 2: "supported" whose quote states a different number than the claim (888 vs 1,494).
       && (status !== 'supported' || numbersAgree(it.c.claim, a.quote));
     return { it, status: ok ? status : 'not_found', a, p };
+  };
+  // Points answer -> one claim status, by code. A point counts only if its quote is really in its passage.
+  // A proven negative point decides (contradicted before exaggerated); "supported" needs EVERY point proven.
+  const readPoints = (list, it, a) => {
+    const idx = list.indexOf(it);
+    const pts = a.points.map((pt) => {
+      const status = ['supported', 'contradicted', 'exaggerated'].includes(pt && pt.status) ? pt.status : 'not_found';
+      const m = String((pt && pt.passage) || '').match(/(\d+)([a-l])/i);
+      const p = m && Number(m[1]) - 1 === idx ? it.passages[PASSAGE_IDS.indexOf(m[2].toLowerCase())] : null;
+      const ok = status !== 'not_found' && p && pt.quote && quoteInPassage(pt.quote, p.text)
+        && (status !== 'supported' || numbersAgree(it.c.claim, pt.quote));
+      return { status: ok ? status : 'not_found', quote: pt && pt.quote, p, point: String((pt && pt.point) || '').slice(0, 80) };
+    });
+    const pick = (s) => pts.find((x) => x.status === s);
+    const neg = pick('contradicted') || pick('exaggerated');
+    const all = pts.every((x) => x.status === 'supported');
+    const lead = neg || (all ? pts[0] : null);
+    const points = pts.map((x) => ({ point: x.point, status: x.status }));
+    if (!lead) return { it, status: 'not_found', a: { ...a, search: a.search }, p: null, points };
+    // Several supported points from ONE passage: their quotes together; else the first point's quote.
+    const same = all && pts.every((x) => x.p === lead.p);
+    const quote = same && pts.length > 1 ? pts.map((x) => x.quote).join(' ... ') : lead.quote;
+    return { it, status: lead.status, a: { ...a, quote, passage: a.passage }, p: lead.p, points };
   };
   const res = await ask(items);
   const out = (checks || []).map((c) => ({ ...c }));
@@ -2000,12 +2146,18 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       continue;
     }
     if (r.status !== 'not_found') {
-      Object.assign(target, { status: r.status, quote: r.a.quote, source: 'passage', url: r.p.row.url, verified: true });
+      Object.assign(target, { status: r.status, quote: r.a.quote, source: 'passage', url: r.p.row.url, verified: true, ...(r.points ? { points: r.points } : {}) });
       changed += 1;
       if (r.status !== 'supported') negative.push(r.it);
-    } else if (!['supported', 'contradicted', 'exaggerated'].includes(target.status)) {
+    } else if (!['supported', 'contradicted', 'exaggerated'].includes(target.status) || (pointsJudge() && !target.verified)) {
+      // Dec 8 grounding audit: when this judge found nothing, the big judge's unchecked status stayed and
+      // reached the user (train: 10/27 such final claims grounded). Now this judge's not_found wins; the big
+      // judge's answer is kept only as a note. (Old judge: unchanged, for the paired test.)
+      if (target.status && target.status !== 'not_found') target.bigJudge = { status: target.status, quote: target.quote };
       target.status = 'not_found';
+      delete target.quote; delete target.source; delete target.url;
       if (r.a.search) target.search = r.a.search;
+      if (r.points) target.points = r.points; // partly proven claims keep which points were found
     }
   }
   // Nov 25: a "contradicted" or "exaggerated" answer is asked once more, alone
@@ -2454,7 +2606,7 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
       // Money: a "contradicted" pay claim is re-graded by its numbers (payGapStatus).
       const graded = ok && opts.money && status === 'contradicted' && PAY_CLAIM.test(c.claim || '') ? (payGapStatus(c.claim, c.quote) || status) : status;
       if (graded !== status) notes.push(`Pay gap re-graded ${status} -> ${graded}: "${cleanLine(c.claim)}" vs "${c.quote}"`);
-      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}) };
+      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}), ...(c && c.points ? { points: c.points } : {}), ...(c && c.bigJudge ? { bigJudge: c.bigJudge } : {}) };
     });
     if (wrongOfferSources) notes.push(`Discarded ${wrongOfferSources} claim checks without a quote from the matching listing.`);
     const main = checks.filter((c) => c.main);
@@ -3166,6 +3318,11 @@ export const analyzeReelApi = async (url) => {
     const handle = flatKey(media.author);
     if (handle.length >= 3) claimsData.tools = claimsData.tools.filter((t) => flatKey(t && t.name) !== handle);
   }
+  // Dec 9: card promises the post never stated ("free to join", "anyone", "cash") - see valueEvidence.js.
+  if (claimsData.card && Array.isArray(claimsData.card.items)) {
+    const n = dropUnstatedPromises(claimsData.card.items, [media.caption, transcript, ocrText].join(' '));
+    if (n) claimsData.droppedPromises = n;
+  }
   lap('claims');
   jobStage(2);
   // Kept because the picker overwrites tech_name below, and a replay of this
@@ -3321,6 +3478,10 @@ export const analyzeReelApi = async (url) => {
     money || news ? 4 : 2
   );
   if (money) payLinesFirst(evidence, platforms, claimsData);
+  // Dec 8 (fix B): limit lines from the whole own page go first (see limitLines.js).
+  const limitOpts = limitLineOpts(claimsData, [media.caption, ocrText, transcript].join(' '));
+  const limitRows = limitLinesFirst(evidence, limitOpts);
+  if (limitRows) log('LIMIT LINES', { rows: limitRows });
   lap('pagefill');
 
   // Decide the subject in code before the model writes anything about it.
@@ -3396,6 +3557,7 @@ export const analyzeReelApi = async (url) => {
     domains: [...ownTools.map((t) => t.domain_url), ...ownItems.map((i) => i.domain)].filter((d) => d && d !== 'null'),
     repos: [subject.slug, ...ownTools.map((t) => t.github_repo), ...printedGithubSlugs(ocrText)].filter((r) => r && r !== 'null'),
     names: [...ownTools.map((t) => t.name), ...ownItems.map((i) => i.name)],
+    author: media.author,
   });
   const judgeOpts = { author: media.author, money, platforms, news, subjectSlug: subject.slug, listPlatforms, official, postText: [media.caption, ocrText, transcript].join(' ') };
   let report = await synthesizeFactCheck(apiKey, transcript, ocrText, claimsData, evidence, coverage, kept, judgeOpts);
@@ -3465,7 +3627,8 @@ export const analyzeReelApi = async (url) => {
         seenUrls.add(u); return true;
       });
       await fillMissingPageText(fresh, perClaim ? 4 : 2);
-      const note = (s) => { secondRound = secondRound ? secondRound + ' ; ' + s : s; };
+      limitLinesFirst(fresh, limitOpts);
+      const note =(s) => { secondRound = secondRound ? secondRound + ' ; ' + s : s; };
       if (!fresh.length) note(`Second round: ${extraQs.length} searches, no new pages`);
       else if (perClaim) {
         await waitJudge(3000);
@@ -3494,6 +3657,22 @@ export const analyzeReelApi = async (url) => {
   const verdictRaw = report.verdict;
   // Check the offer before normalizing the old result so both paths can use its exact listing.
   let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
+  // Dec 8 (fix B): limit lines from the card's own pages (the product site read in full, READMEs of
+  // list items) feed only the catch question below; the full pages are not kept in the result.
+  const cardLimitRows = [];
+  if (cardResult && cardResult.ownPages && !limitLinesOn()) delete cardResult.ownPages;
+  if (cardResult && cardResult.ownPages) {
+    const seenUrls = new Set(evidence.filter((e) => /^Official limit lines:/.test(e.pagePreview || '')).map((e) => String(e.url || '').replace(/\/$/, '').toLowerCase()));
+    for (const p of cardResult.ownPages) {
+      const u = String(p.url || '').replace(/\/$/, '').toLowerCase();
+      if (seenUrls.has(u) || !ownBrandPage(p.url, limitOpts.postText)) continue;
+      seenUrls.add(u);
+      const lines = limitLines(p.text, limitOpts.promiseText, limitOpts.names);
+      if (lines.length) cardLimitRows.push({ url: p.url, title: 'Official limit lines', pagePreview: 'Official limit lines: ' + lines.join(' | ').slice(0, 700) });
+    }
+    delete cardResult.ownPages;
+    if (cardLimitRows.length) cardResult.limitLines = cardLimitRows.map((r) => ({ url: r.url, text: r.pagePreview }));
+  }
   const cardReaderItems = claimsData.card?.items || [];
   // Dec 4: only when the listing page was actually found - an empty URL matched no source and
   // discarded every claim check (4 train money reels went UNVERIFIED).
@@ -3603,14 +3782,19 @@ export const analyzeReelApi = async (url) => {
     const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult) };
     let d = decideVerdict(inputs);
     // Catch question: a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
-    if (d.verdict === 'TRUE') {
+    // Dec 8: also on PARTIALLY_TRUE, so the user sees the catch (user: "PT with the right catch counts").
+    // decideVerdict's catch rule only acts on TRUE, so a PARTIALLY_TRUE verdict is never changed by it.
+    if (d.verdict === 'TRUE' || d.verdict === 'PARTIALLY_TRUE') {
       const names = [...new Set([...((claimsData.card && claimsData.card.items) || []).map((i) => i.name), claimsData.tech_name, ...subjectTools(claimsData).map((t) => t.name)].filter(Boolean))];
-      const fc = await findCatches({ card: claimsData.card, checks: normalized.claimChecks, rows: evidence, names, ask: (m, acc) => askCard(apiKey, m, acc) }).catch((e) => ({ catches: [], error: String(e.message || e) }));
+      const fc = await findCatches({ card: claimsData.card, checks: normalized.claimChecks, rows: [...evidence, ...cardLimitRows], names, ask: (m, acc) => askCard(apiKey, m, acc), official }).catch((e) => ({ catches: [], error: String(e.message || e) }));
       cardResult.catchCheck = { calls: fc.calls || 0, found: fc.catches.length, ...(fc.error ? { error: fc.error } : {}) };
       if (fc.catches.length) { cardResult.catches = fc.catches; d = decideVerdict({ ...inputs, catches: fc.catches }); }
     }
     cardResult.hybrid = d.verdict;
     cardResult.decision = d.steps;
+    // Dec 9: the post's own small print, word for word (limitLines.js). Shown, never changes the verdict.
+    const pl = postLimitLines([media.caption, transcript, ocrText].join(' | '));
+    if (pl.length) cardResult.postLimits = pl;
     for (const s of d.steps) {
       if (s.rule === 'hype-outcome') cardResult.hype = s.why;
       if (s.rule === 'headline') cardResult.headline = s.why;

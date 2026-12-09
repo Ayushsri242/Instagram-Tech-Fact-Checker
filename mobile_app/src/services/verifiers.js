@@ -393,6 +393,8 @@ export const checkPrintedRepo = async (slug, printed = true) => {
       ),
       // The post's own link is the best evidence there is; keep more of it.
       pagePreview: (facts + ' README: ' + readme).slice(0, OWN_PAGE_CHARS),
+      // Dec 8 (fix B): the whole README, only for limitLinesFirst (api.js), which drops it.
+      fullText: readme,
     }];
   } catch (e) {
     return [];
@@ -453,10 +455,12 @@ export const fillMissingPageText = async (rows, limit = 4) => {
     if (!(r.pagePreview || '').length && r.url && isReadable(r.url)) targets.push(r);
   }
   if (!targets.length) return rows;
-  const texts = await Promise.all(targets.map((r) => readPage(r.url)));
+  // Dec 8 (fix B): read the whole page once; the model still gets the first 8,000 chars as before,
+  // the rest is kept only for limitLinesFirst (api.js), which drops it.
+  const texts = await Promise.all(targets.map((r) => readPage(r.url, 80000)));
   let filled = 0;
   targets.forEach((r, i) => {
-    if (texts[i]) { r.pagePreview = texts[i]; filled += 1; }
+    if (texts[i]) { r.pagePreview = texts[i].slice(0, 8000); if (texts[i].length > 8000) r.fullText = texts[i]; filled += 1; }
   });
   console.log(`Jina Reader filled ${filled}/${targets.length} empty pages.`);
   return rows;

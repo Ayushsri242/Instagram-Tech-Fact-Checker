@@ -45,7 +45,8 @@ export const toolItemVerdict = (reader, f, ctx = {}) => {
     if (cost === 'paid') add('cost', 'MISLEADING', `post says "${p.cost}", but it has no free use`);
     else if (cost === 'needs_paid_key') add('cost', 'PARTIALLY_TRUE', `post says "${p.cost}", but it needs a paid key or account`);
     else if (cost === 'free_tier' && SAYS_UNLIMITED.test(p.cost)) add('cost', 'HYPE', `post says "${p.cost}", but the free use has limits`);
-    else add('cost', 'TRUE', 'free to use' + (cost === 'free_tier' ? ' (normal free tier)' : ''));
+    // Dec 9 (user): an open-source licence proves the software is free, not that using it costs nothing.
+    else add('cost', 'TRUE', cost === 'open_source' ? 'free, open-source software (may still need a paid API key)' : 'free to use' + (cost === 'free_tier' ? ' (normal free tier)' : ''));
   } else if (cost === 'needs_paid_key' || cost === 'paid') {
     // A blocking catch the post does not mention.
     checks++;

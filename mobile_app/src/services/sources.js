@@ -14,17 +14,33 @@ const site = (h) => { const p = h.split('.'); return p.length > 2 && !/^(co|com|
 
 // What counts as "own" for this post: the sites and repos the post or the claim reader name,
 // and the names of the things the post is about.
-export const officialSpec = ({ domains = [], repos = [], names = [] }) => ({
-  sites: [...new Set(domains.map(hostOf).filter((h) => /\.[a-z]{2,}$/.test(h) && !NOT_OWN.test(h)).map(site))],
-  repos: [...new Set(repos.map((r) => String(r || '').toLowerCase().replace(/^https?:\/\/github\.com\//, '').split('/').slice(0, 2).join('/')).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)))],
-  names: [...new Set(names.map(flat).filter((k) => k.length >= 4))],
-});
+// Dec 9: the poster's own site is never the product's. Reels watermarked "gittrend.io" or by
+// @scholarshipscorner got domain_url = the poster's site, so a repo roundup / scholarship aggregator
+// was marked OFFICIAL (audit: 11 weak-source answers in 3 reels).
+export const officialSpec = ({ domains = [], repos = [], names = [], author = '' }) => {
+  const who = flat(String(author || '').replace(/\.[a-z]{2,8}$/i, ''));
+  const notWho = (k) => who.length < 4 || k !== who;
+  return {
+    sites: [...new Set(domains.map(hostOf).filter((h) => /\.[a-z]{2,}$/.test(h) && !NOT_OWN.test(h)).map(site)
+      .filter((s) => notWho(flat(s.split('.')[0]))))],
+    repos: [...new Set(repos.map((r) => String(r || '').toLowerCase().replace(/^https?:\/\/github\.com\//, '').split('/').slice(0, 2).join('/')).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)))],
+    names: [...new Set(names.map(flat).filter((k) => k.length >= 4 && notWho(k)))],
+  };
+};
 
 export const sourceKind = (url, spec) => {
   const h = hostOf(url);
   if (!h) return 'other';
   if (MIRROR_HOST.test(h)) return 'mirror';
   const path = String(url || '').toLowerCase().replace(/^https?:\/\/[^/]+\//, '');
+  // Dec 9: a LinkedIn post or article is anyone's repost, not evidence (the user's call). Audit: LinkedIn
+  // passages backed final claims in 8/~50 train reels (17 /posts, 1 /pulse, 1 /feed URLs). Company pages
+  // and job listings (/company, /jobs) stay as 'other'.
+  if (/(^|\.)linkedin\.com$/.test(h) && /^(posts|pulse|feed)\//.test(path)) return 'repost';
+  // Same for newsletter platforms anyone can publish on: 8 weak-source answers in 4 reels, 0 graded OK.
+  // Tried and dropped: spotting listicles from passage text ("top 10", "14 platforms", "job alert") -
+  // on 316 graded non-official "supported" answers it hit 19 weak and 19 good ones.
+  if (/(^|\.)(beehiiv\.com|substack\.com)$/.test(h)) return 'repost';
   if (/^(github\.com|raw\.githubusercontent\.com)$/.test(h)) return spec.repos.some((r) => path.startsWith(r + '/') || path === r) ? 'official' : 'other';
   if (NOT_OWN.test(h)) return 'other';
   if (spec.sites.includes(site(h))) return 'official';

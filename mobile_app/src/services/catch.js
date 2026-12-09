@@ -1,3 +1,4 @@
+import { sourceKind } from './sources';
 // Dec 5 (catch question): the catch is usually already in a page the app read (15 of 16 missed
 // catches were fetched, ~12 reached a model prompt), but no step asked "does this narrow what the
 // post promised?". One question over the read pages, quotes checked by code, then confirmed once.
@@ -10,6 +11,28 @@ const RATE_ONLY = /per (?:minute|second|hour)|\/\s?(?:min|sec)\b|concurrent|rate
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9$]+/g, ' ').trim();
 const key = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const host = (u) => (String(u || '').match(/^https?:\/\/([^/]+)/i) || [])[1] || '';
+// Dec 8 (catch audit, fix3 + F2 train runs, 20 catches): weak catches turned honest TRUE reels PARTIALLY_TRUE.
+// (1) quotes from pages that are not the product's own: a forum about another SMS service, an Italian LinkedIn
+// post ("ancora in beta"), a repo mirror, a how-to blog; (2) ordinary setup: "Requires Node 18+", "porting needs
+// Rust (rustup)", "requires MinerU >=3", "require separate service keys". Hardware ("NVIDIA GPU required")
+// and paid tiers ("requires Promptfoo Enterprise", "free for a limited time") still count.
+// Offline on saved catches (fix3, F2 r1, F2b): fixed 7 honest reels, broke 2 (MinerU >=3, a blog quote). Tried and dropped: ignoring "the only X"
+// (1 right, 1 wrong: "the only module that opens a network connection" does narrow "fully offline").
+const SETUP = /\b(?:node(?:\.?js)?|python|rust(?:up)?|cargo|npm|pip|docker|java|jdk|ffmpeg|homebrew|brew|cmake|toolchain|sdk|librar(?:y|ies)|packages?|dependenc\w*|install\w*|version|account|sign[- ]?in|log[- ]?in|api keys?|service keys?|tokens?)\b|>=|\d+(?:\.\d+)*\+/i;
+const PAID = /\b(?:paid|enterprise|pro plan|premium|subscription|credits?|billing|pricing|purchase|license fee)\b|[$€£₹]\s?\d/i;
+export const weakQuote = (q) => {
+  const t = String(q || '');
+  if (/\b(?:requires?|required|needs?|must)\b/i.test(t) && SETUP.test(t) && !PAID.test(t) && !/\b(?:GPU|VRAM|RAM|GB)\b/.test(t)) return 'setup';
+  return '';
+};
+// The product's own page: fix 2's source kind, or a GitHub / Hugging Face repo path carrying its name.
+export const ownPage = (url, official, names) => {
+  if (official && sourceKind(url, official) === 'official') return true;
+  const u = String(url || '').toLowerCase();
+  if (!/^https?:\/\/(?:www\.)?(?:github\.com|huggingface\.co)\//.test(u)) return false;
+  const path = key(u.replace(/^https?:\/\/[^/]+/, ''));
+  return (names || []).map(key).filter((k) => k.length >= 4).some((k) => path.includes(k));
+};
 const words = (s) => norm(s).split(' ').filter((w) => w.length >= 4);
 
 // The post's promises: card slots first, then the main claims the judge called supported.
@@ -34,20 +57,26 @@ export const catchPassages = (rows, names, promises, max = 14) => {
     const text = String(r.pagePreview || r.text || r.snippet || '').replace(/\s+/g, ' ');
     if (!text) continue;
     const ownRow = nameKeys.some((k) => key(host(r.url)).includes(k) || /github\.com|huggingface\.co/.test(r.url));
+    // Dec 8 (fix B2): sentences of an "Official limit lines" block (limitLines.js) already passed a
+    // stricter limit filter on the product's own page; CATCH misses some ("supports OpenCode and Codex executors").
+    const limitEnd = /^Official limit lines:/.test(text) ? text.indexOf(' || ') : -1;
     for (const m of text.matchAll(/[^.!?]{20,300}[.!?]?/g)) {
       const s = m[0].trim();
-      if (!CATCH.test(s) || RATE_ONLY.test(s)) continue;
+      const inLimit = /^Official limit lines:/.test(text) && (limitEnd < 0 || m.index < limitEnd);
+      if ((!inLimit && !CATCH.test(s)) || RATE_ONLY.test(s)) continue;
       const near = key(text.slice(Math.max(0, m.index - 300), m.index + s.length + 300));
       if (!ownRow && !nameKeys.some((k) => near.includes(k))) continue;
       const score = words(s).filter((w) => pw.has(w)).length;
-      if (score) out.push({ url: r.url, s, score, text });
+      // Limit lines rank first: every sentence naming the product shares a promise word, so without a
+      // bonus they lost their seat (replay: Opik's "Ollie ... only on the cloud version" was not in the 14).
+      if (score) out.push({ url: r.url, s, score: score + (inLimit ? 5 : 0), text, limit: inLimit });
     }
   }
   const seen = new Set();
   return out.sort((a, b) => b.score - a.score).filter((p) => (seen.has(norm(p.s)) ? false : seen.add(norm(p.s)))).slice(0, max);
 };
 
-export const findCatches = async ({ card, checks, rows, names, ask }) => {
+export const findCatches = async ({ card, checks, rows, names, ask, official }) => {
   const promises = catchPromises(card, checks);
   if (!promises.length || !ask) return { catches: [], calls: 0 };
   const pass = catchPassages(rows, names, promises);
@@ -71,7 +100,8 @@ export const findCatches = async ({ card, checks, rows, names, ask }) => {
       const p = promises[Number(c.p) - 1];
       const src = pass[Number(c.passage) - 1];
       const q = norm(c.quote);
-      if (!p || !src || q.length < 8 || !norm(src.s).includes(q) || !STRONG.test(String(c.quote)) || RATE_ONLY.test(String(c.quote))) continue;
+      if (!p || !src || q.length < 8 || !norm(src.s).includes(q) || (!src.limit && !STRONG.test(String(c.quote))) || RATE_ONLY.test(String(c.quote))) continue;
+      if (weakQuote(c.quote) || !ownPage(src.url, official, names)) continue;
       found.push({ promise: p.text, catch: String(c.catch || '').slice(0, 100), quote: String(c.quote), url: src.url });
     }
   } catch (e) {

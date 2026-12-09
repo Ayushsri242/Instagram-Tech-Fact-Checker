@@ -9,6 +9,7 @@
 // red_flags needs strong sources (regulator, news) and is not filled yet.
 import { readPage, checkTrustpilot } from './verifiers';
 import { brandOk, cleanSlot, findByClues, nameOnPage } from './card';
+import { backsValue } from './valueEvidence';
 
 const NF = 'not_found';
 const EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
@@ -421,7 +422,11 @@ const quoteSource = (r, quote, re) => {
 
 // ---- Fields code reads itself (rule 11 B2): same page, same answer every run ----------------
 const CASH_METHODS = /\b(?:paypal|payoneer|bank transfers?|bank accounts?|wire transfers?|direct deposit|wise|upi|airtm|revolut|skrill|stripe)\b/i;
-const MIN_PAYOUT = /minimum (?:payout|withdrawal|cash ?out|balance|amount|threshold)[^.]{0,40}?(?:[$₹€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:usd|inr|dollars?|euros?))|(?:[$₹€£]\s?\d[\d,.]*)\s?minimum/i;
+// Dec 8 audit: a method name alone (logo row, disclaimer, a blog about payment apps, a fee note) was read as
+// "this platform pays you this way". The sentence must also say money goes TO the worker.
+const PAYOUT_CONTEXT = /\b(?:get(?:ting)? paid|paid (?:via|through|by|with|out|to|in)|pay(?:s|ing)? (?:you|workers|contributors|members|out|via|through)|payouts?|withdraw\w*|cash(?:ing)? ?out|redeem\w*|transfer(?:red)? to your|your (?:earnings|balance|account)|receive (?:your )?(?:payment|money|earnings)|payment methods? (?:for|to) (?:workers|contributors|freelancers|you))\b/i;
+// "$1 minimum" alone matched fee notes; the amount-first form now needs a payout word too.
+const MIN_PAYOUT = /minimum (?:payout|withdrawal|cash ?out|balance|amount|threshold)[^.]{0,40}?(?:[$₹€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:usd|inr|dollars?|euros?))|(?:[$₹€£]\s?\d[\d,.]*)\s?minimum (?:payout|withdrawal|cash ?out|to (?:withdraw|cash out|redeem))/i;
 const POINTS_EARN = /\b(?:earn|collect|get|receive|award(?:ed)?)\b[^.]{0,40}\b(?:points|coins)\b|\b(?:points|coins)\b[^.]{0,30}\b(?:per|for each|for every)\b/i;
 const GIFT_ONLY = /\b(?:gift cards?|vouchers?|amazon cards?)\b/i;
 const GIFT_PAYOUT = /\b(?:redeem|withdraw|cash ?out|pay(?:s|out)?|rewards?|earn)\b[^.]{0,60}\b(?:gift cards?|vouchers?|amazon cards?)\b|\b(?:gift cards?|vouchers?)\b[^.]{0,40}\b(?:redeem|withdraw|cash ?out|payout|instead of cash)\b/i;
@@ -456,8 +461,13 @@ const sentenceAt = (text, idx) => {
   const start = Math.max(t.lastIndexOf('. ', idx), t.lastIndexOf('? ', idx), t.lastIndexOf('\n', idx)) + 1;
   let end = t.slice(idx).search(/[.?!](?:\s|$)/);
   end = end === -1 ? Math.min(t.length, idx + 200) : idx + end + 1;
-  return t.slice(start, end).trim().slice(0, 260);
+  // Dec 8 grounding audit: long "sentences" (menus, markdown) were cut at 260 chars and the matched words
+  // fell outside the quote, so the user saw a value its quote does not show. Long ones: a window on the match.
+  if (end - start > 260) return t.slice(Math.max(start, idx - 110), Math.min(end, idx + 150)).trim();
+  return t.slice(start, end).trim();
 };
+// Pages about what a buyer pays (checkout, billing) name Stripe/cards too; they are not a worker payout.
+const PAYER_SIDE = /\bcheckout\b|\bbilling\b|\binvoic\w*|\bcharges?\b|\bcard on file\b|\bsubscri\w*/i;
 const firstHit = (sources, re) => {
   for (const s of sources) {
     const t = String(s.text).replace(/\s+/g, ' ');
@@ -473,31 +483,39 @@ const codeFields = (r) => {
   const o = r.out;
   const code = (field, value, hit, extra = {}) => { o[field] = { value, source: hit.url, quote: hit.quote, basis: 'code', ...extra }; };
 
-  const cash = firstHit(src, CASH_METHODS);
+  // Dec 8 grounding audit (train, 73 reels): 29/45 code payout values and 17/45 pays_in values were not shown
+  // by their quote: methods were gathered from ALL pages but one sentence was quoted, a buyer's Stripe checkout
+  // counted as payout, "PayPal ... and gift cards" was called cash. Now every value is read from its own quote.
+  const cash = firstHit(src.map((s) => ({ ...s, text: String(s.text).replace(/\s+/g, ' ').split(/[.?!]\s+/).filter((x) => PAYOUT_CONTEXT.test(x) && !PAYER_SIDE.test(x)).join('. ') })), CASH_METHODS);
+  const gift = firstHit(src, GIFT_PAYOUT);
   if (cash) {
-    const all = src.map((s) => s.text).join(' ');
-    const methods = [...new Set((all.match(new RegExp(CASH_METHODS.source, 'gi')) || []).map((x) => x.toLowerCase().replace(/s$/, '')))].slice(0, 5);
+    const methods = [...new Set((cash.quote.match(new RegExp(CASH_METHODS.source, 'gi')) || []).map((x) => x.toLowerCase().replace(/s$/, '')))].slice(0, 5);
     const min = firstHit(src, MIN_PAYOUT);
-    code('payout', methods.join(', ') + (min ? '; minimum: ' + min.m[0].slice(-30) : ''), cash);
+    const both = min && min.quote !== cash.quote;
+    code('payout', methods.join(', ') + (min ? '; minimum: ' + min.m[0].slice(-30) : ''), both ? { ...cash, quote: cash.quote + ' ... ' + min.quote } : cash);
   }
   const points = firstHit(src, POINTS_EARN);
   // Gift cards count only next to payout words (redeem, withdraw, cash out), not anywhere on a page.
-  const gift = firstHit(src, GIFT_PAYOUT);
   const products = firstHit(src, PRODUCTS);
+  const giftInCash = cash && /\bgift ?cards?|vouchers?\b/i.test(cash.quote);
   if (products && !cash) code('pays_in', 'products', products);
   else if (points) code('pays_in', 'points', points);
-  else if (cash && gift) code('pays_in', 'mixed', cash);
+  else if (giftInCash) code('pays_in', 'mixed', cash);
+  else if (cash && gift) code('pays_in', 'mixed', { ...cash, quote: cash.quote + ' ... ' + gift.quote });
   else if (cash) code('pays_in', 'cash', cash);
   else if (gift) code('pays_in', 'gift_cards', gift);
 
   const no = firstHit(offerSrc, INDIA_NO);
   const india = firstHit(offerSrc, INDIA_OK);
   const world = firstHit(offerSrc, WORLDWIDE);
-  const keepValue = o.who_can_join.value !== NF ? o.who_can_join.value : null;
-  if (no) code('who_can_join', keepValue || no.quote.slice(0, 80), no, { india: 'no' });
-  else if (world && worldOk(world.quote)) code('who_can_join', keepValue || 'worldwide', world, { india: 'yes' });
+  // Dec 8 audit: the model's value was kept but the code's quote was attached ("18+" shown with a sentence about
+  // focus groups). A kept model value now keeps its own quote; the code only adds the India flag.
+  const keep = o.who_can_join.value !== NF;
+  const setWho = (value, hit, india) => { if (keep) o.who_can_join = { ...o.who_can_join, india, india_basis: 'code', india_source: hit.url, india_quote: hit.quote }; else code('who_can_join', value, hit, { india }); };
+  if (no) setWho(no.quote.slice(0, 80), no, 'no');
+  else if (world && worldOk(world.quote)) setWho('worldwide', world, 'yes');
   // India named in a testimonial ('a creator in Germany India') or a country dropdown is not eligibility.
-  else if (india && /eligib|join|apply|participa|resident|located|open to|available in/i.test(india.quote) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) code('who_can_join', keepValue || 'India', india, { india: 'yes' });
+  else if (india && /eligib|join|apply|participa|resident|located|open to|available in/i.test(india.quote) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) setWho('India', india, 'yes');
 
   // Requirements from the listing page when there is one (it describes THIS job), else worker pages.
   const reqSrc = r.listing || src.some((x) => x.listing)
@@ -563,6 +581,10 @@ export const fillOppCard = async (card, { ask, search, postText = '' } = {}) => 
           const evidence = needsListing ? { sources: r.sources.filter((s) => s.listing) } : r;
           const src = quoteSource(evidence, v.quote, KIND[f]);
           if (!src) continue;
+          // Dec 9: KIND only checks the topic; the quote must carry the VALUE ("open" needs a status line, not
+          // "Sign up today"; "free" to join needs no-fee words; valueEvidence.js). Offline on graded model values:
+          // train 59% -> 72% grounded, dev (held out) 57% -> 66%; dropped 32 wrong + 5 right (right -> not_found).
+          if (!backsValue(f, String(v.value), v.quote)) continue;
           const field = { value: String(v.value), source: src, quote: v.quote };
           // India needs a quote about countries; "Applications are rolling" is not one (Anthropic Fellows).
           if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) && COUNTRY_WORDS.test(String(v.quote)) ? v.india : NF;
@@ -594,7 +616,7 @@ export const fillOppCard = async (card, { ask, search, postText = '' } = {}) => 
     withText.forEach((r, i) => {
       const o = r.out;
       if (['closed', 'waitlist'].includes(o.open_now.value) && o.open_now.basis !== 'code') qs.push([i, 'open_now', `Is ${o.name} accepting new people now?`]);
-      if (o.who_can_join.india === 'no' && o.who_can_join.basis !== 'code') qs.push([i, 'india', `Can a person living in India join ${o.name}?`]);
+      if (o.who_can_join.india === 'no' && o.who_can_join.basis !== 'code' && o.who_can_join.india_basis !== 'code') qs.push([i, 'india', `Can a person living in India join ${o.name}?`]);
       if (o.pays_in.value !== NF && o.pays_in.value !== 'cash' && o.pays_in.basis !== 'code') qs.push([i, 'pays_in', `Does ${o.name} pay workers in cash (bank, PayPal or similar)?`]);
       if (o.cost_to_join.value === 'fee' && o.cost_to_join.basis !== 'code') qs.push([i, 'cost_to_join', `Is joining ${o.name} free for workers?`]);
     });

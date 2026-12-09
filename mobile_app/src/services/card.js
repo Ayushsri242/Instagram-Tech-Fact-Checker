@@ -7,6 +7,7 @@
 // Bad news (paid, needs a paid key, heavy needs) is asked a second time in a
 // different way; if the two answers disagree the field is not_found.
 import { githubLookup, githubSearch, hfLookup, readPage } from './verifiers';
+import { backsValue } from './valueEvidence';
 
 const NF = 'not_found';
 const MIN_STARS = 100;
@@ -198,7 +199,10 @@ const resolveItem = async (item, ctx) => {
   // site's root, then fall back to the name search below.
   if (itemHost) {
     const root = itemHost.split('.').slice(-2).join('.');
-    let page = await readPage('https://' + itemHost, 6000);
+    // Dec 8 (fix B): the whole page is read once; the card still uses the first 6,000 chars, the
+    // rest only feeds the catch step's limit lines (api.js, limitLines.js).
+    const whole = await readPage('https://' + itemHost, 80000);
+    let page = whole.slice(0, 6000);
     if ((!page || /Target URL returned error \d+/i.test(page)) && root !== itemHost && root.split('.')[0] === key(item.name)) { page = await readPage('https://' + root, 6000); if (page && !/Target URL returned error \d+/i.test(page)) itemHost = root; else page = ''; }
     // Still dead: the card says not found. No name search instead: the reader's name for a site it
     // printed may be wrong (Nov 30: "Ideogram Video Generator" on free.theresanaiforthat.com found ideogram.ai).
@@ -208,7 +212,7 @@ const resolveItem = async (item, ctx) => {
     // for "Free Jupyter notebooks on Intel AI hardware"). Name words do not count. Off topic: the
     // site is dropped and the name search runs instead.
     else if (!guessedOk(itemHost, page, item, ctx.postText)) itemHost = '';
-    else ctx.home = { dom: itemHost, text: page };
+    else ctx.home = { dom: itemHost, text: page, whole: page === whole.slice(0, 6000) ? whole : page };
   }
   const tries = [];
   if (item.github_repo && SLUG.test(item.github_repo)) tries.push(item.github_repo);
@@ -351,7 +355,11 @@ const resolveItem = async (item, ctx) => {
       }
     }
   }
-  return { out, sources, promise };
+  // Dec 8 (fix B): the item's own pages in full, only for the catch step's limit lines.
+  const ownPages = [];
+  if (itemHost && ctx.home && ctx.home.dom === itemHost && ctx.home.whole) ownPages.push({ url: 'https://' + itemHost + '/', text: ctx.home.whole });
+  if (gh && gh.readme && gh.data && gh.data.html_url) ownPages.push({ url: gh.data.html_url, text: gh.readme });
+  return { out, sources, promise, ownPages };
 };
 
 // ---- model fields ----------------------------------------------------------------
@@ -420,7 +428,9 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
         const r = part[Number(a.n) - 1];
         if (!r) continue;
         const c = a.cost || {};
-        const cs = c.value && c.value !== NF ? checkQuote(r, c.quote, COST_WORDS) : null;
+        // Dec 9: the quote must carry the VALUE too ("free" needs free/no cost words, not a licence line or the
+        // post's own promise; valueEvidence.js). A licence-only tool still gets "free" from the licence rule below.
+        const cs = c.value && c.value !== NF && backsValue('cost', c.value, c.quote, r.promise) ? checkQuote(r, c.quote, COST_WORDS) : null;
         if (cs) r.out.cost = { value: c.value, detail: c.detail || '', source: cs, quote: c.quote };
         const nd = a.needs || {};
         const ns = nd.value && nd.value !== NF ? checkQuote(r, nd.quote, NEEDS_WORDS) : null;
@@ -503,13 +513,14 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
     // (Dec 1: all 3 "paid" answers on gate + fresh were such quotes, and all 3 were wrong).
     if (r.out.cost.value === 'paid' && !NO_FREE.test(String(r.out.cost.quote || ''))) r.out.cost = { value: NF, disagreed: 'paid without a no-free quote', model_quote: r.out.cost.quote };
   }
-  // An OSI open-source license is itself a source for "free to use" when the docs name no
-  // paid plan or paid key (the model found nothing either way).
+  // An OSI open-source license shows the SOFTWARE is free when the docs name no paid plan or paid key.
+  // Dec 9 (user's rule): shown as its own value "open_source", not "free": using it may still need a paid
+  // API key or a strong computer (grounding audit: 9/9 licence-based "free" values were graded unproven).
   for (const r of resolved) {
     if (r.out.cost.value === NF && !r.out.cost.disagreed && OSI.test(String(r.out.license))) {
-      r.out.cost = { value: 'free', detail: 'open-source license; no paid plan or paid key found in its docs', source: r.out.official_link, quote: 'license ' + r.out.license, basis: 'license' };
+      r.out.cost = { value: 'open_source', detail: `free, open-source software (${r.out.license}); running it may need a paid API key or your own model - not found which`, source: r.out.official_link, quote: 'license ' + r.out.license, basis: 'license' };
     }
   }
   stats.searches = ctx.searches;
-  return { items: resolved.map((r) => r.out), stats };
+  return { items: resolved.map((r) => r.out), stats, ownPages: resolved.flatMap((r) => r.ownPages || []) };
 };
