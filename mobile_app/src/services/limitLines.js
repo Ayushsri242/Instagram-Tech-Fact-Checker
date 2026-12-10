@@ -58,6 +58,53 @@ export const postLimitLines = (postText, max = 4) => {
   return out;
 };
 
+// Dec 10: a limit printed right NEXT TO a kept card value, which extraction dropped: "Remote" beside
+// "• 3 countries", "FREE FOR ANYONE" beside "PARTNERS ONLY", "Free" in "Create Free videos up to 150s",
+// "Advanced users only" beside OmniRoute's line. Looked for only in the value's own screen line / sentence
+// (40 chars each side) and the short lines (<= 80 chars) just before and after it.
+// Offline (63 graded extractions, every hit read by hand): 14/14 lines real limits; dropped limit back in
+// 4/16 reels, plus 2 real limits the grader missed (OpenHuman "currently in early beta", ChatGPT Plus
+// "But Only for Researchers"). Tried and dropped: any "only", "up to", "eligible", "requires", "credit",
+// "subscription" and whole captions as neighbours - 13 of 22 hits were noise ("only 1.3B parameters",
+// "For educational purpose only", "Indians are eligible", "Credit: (c) NUS", a pay "Up to 1,10,000").
+// Not caught: limits far from the value (other slide) - postLimitLines keeps those for the post.
+const NEAR_LIMIT = /\b(?:(?:users?|members?|partners?|students?|residents?|citizens?|subscribers?|customers?|pro|premium|paid|beta|invite|enterprise|researchers?|india|us|uk|eu) only|only (?:for|to|in|on|available|works?|supports?|if|when|after)|\d+ countries|top performers?|residents? of|in (?:early )?beta|early beta|waitlist|invite[- ]only|not guaranteed|no guarantee|isn.?t guaranteed|credits|paid plan|(?:for|to) eligible \w+|eligible (?:researchers|students|users|participants|members|candidates)|limited (?:to|time|seats|spots))\b/;
+const NEAR_UPTO = /\bup to \$?\d[\d,.]*\s?\w*/;
+const normW = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9$₹]+/g, ' ').trim();
+export const limitsNearValues = (items, caption, screenText, max = 3) => {
+  const segs = [...String(caption || '').replace(/([.!?])\s+/g, '$1\n').split('\n'), ...String(screenText || '').split(/[|\n]/)]
+    .map((s) => s.trim()).filter(Boolean);
+  const norms = segs.map(normW);
+  let n = 0;
+  for (const it of items || []) {
+    const lines = [];
+    // Each "; " part of a value on its own ("costs depend on your setup; $10 VPS" is two places in the post).
+    for (const v of Object.values((it && it.promises) || {}).flatMap((x) => (typeof x === 'string' ? x.split(/;\s*/) : []))) {
+      const nv = normW(v);
+      if (nv.length < 3) continue;
+      norms.forEach((ns, i) => {
+        if (!(' ' + ns + ' ').includes(' ' + nv + ' ')) return;
+        for (const j of [i - 1, i, i + 1]) {
+          const t = segs[j];
+          if (!t) continue;
+          let rest;
+          if (j === i) { const k = ns.indexOf(nv); rest = ns.slice(Math.max(0, k - 40), k) + ' ' + ns.slice(k + nv.length, k + nv.length + 40); }
+          else { if (t.length > 80) continue; rest = norms[j]; }
+          const m = rest.match(NEAR_LIMIT) || (j === i ? rest.match(NEAR_UPTO) : null);
+          if (!m || (' ' + nv + ' ').includes(' ' + normW(m[0]) + ' ')) continue;
+          // A long sentence is cut around the limit word, so the kept text shows the limit itself.
+          const low = t.toLowerCase();
+          const at = Math.max(0, low.indexOf(m[0]) >= 0 ? low.indexOf(m[0]) : low.indexOf(m[0].split(' ').pop()));
+          const line = t.length > 160 ? t.slice(Math.max(0, at - 80), at + 80).trim() : t;
+          if (!lines.some((l) => normW(l) === normW(line))) lines.push(line);
+        }
+      });
+    }
+    if (lines.length) { it.limits = lines.slice(0, max); n++; }
+  }
+  return n;
+};
+
 // Laptop runner only: ASSAY_NO_LIMIT_LINES=1 turns this off for a same-code baseline replay.
 export const limitLinesOn = () => !(typeof process !== 'undefined' && process.env && process.env.ASSAY_NO_LIMIT_LINES === '1');
 

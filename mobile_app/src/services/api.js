@@ -10,7 +10,7 @@ import { fillToolCard } from './card';
 import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
 import { quoteInPassage, numbersAgree } from './quoteMatch';
 import { findCatches } from './catch';
-import { limitLinesFirst, limitLines, ownBrandPage, limitLinesOn, postLimitLines } from './limitLines';
+import { limitLinesFirst, limitLines, ownBrandPage, limitLinesOn, postLimitLines, limitsNearValues } from './limitLines';
 import { officialSpec, sourceKind, postShingles, echoShare, ACHIEVEMENT } from './sources';
 import { dropUnstatedPromises } from './valueEvidence';
 import { toolVerdict, oppVerdict, matchesOfferSource, decideVerdict, uncheckedPromises } from './card_verdict';
@@ -788,7 +788,7 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
       ? 'Web search was blocked during this check, so many facts could not be looked up. Try again later.' : null;
     return { type: card.type, verdict: v.verdict, items: v.items, fields: filled.items, motive: card.motive || 'none',
       ...(v.uncheckedOffer ? { uncheckedOffer: true } : {}),
-      promises: (card.items || []).map((i) => ({ name: i.name, promises: i.promises || {}, listing: i.listing || null })),
+      promises: (card.items || []).map((i) => ({ name: i.name, promises: i.promises || {}, listing: i.listing || null, ...(i.limits ? { limits: i.limits } : {}) })),
       not_checkable: card.not_checkable || [], stats: filled.stats, search: health, search_note: searchNote,
       backup_model: /qwen/i.test(modelsUsed.card || ''), ms: Date.now() - t0,
       ...(filled.ownPages && filled.ownPages.length ? { ownPages: filled.ownPages } : {}) };
@@ -996,10 +996,21 @@ const postIndex = (postText) => {
   const norm = normText(postText);
   return { norm, words: new Set(norm.split(' ')), figs: new Set(figures(postText)) };
 };
+// Dec 10: the value must be whole words of the post. A plain substring let "free" through from the hashtag
+// "#aitoolsfree" and "cash" from the site name "Cash4Minutes". One stray character before the value is
+// allowed: screen text glues them on ("ppaypal", "2python 3 10"). Offline on 597 card values of 116 audited
+// reels: 4 values newly rejected, all 4 checked by hand as not stated; 0 real values lost.
+const hasWords = (norm, v) => {
+  for (let i = norm.indexOf(v); i >= 0; i = norm.indexOf(v, i + 1)) {
+    const e = i + v.length;
+    if ((e === norm.length || norm[e] === ' ') && (i <= 1 || norm[i - 1] === ' ' || norm[i - 2] === ' ')) return true;
+  }
+  return false;
+};
 export const inPost = (value, post) => {
   const v = normText(value);
   if (!v) return false;
-  if (post.norm.includes(v)) return true;
+  if (hasWords(post.norm, v)) return true;
   if (figures(value).some((f) => !post.figs.has(f))) return false;
   const words = v.split(' ').filter((w) => w.length > 1);
   if (!words.length) return false;
@@ -1957,8 +1968,7 @@ export const topChunks = (chunks, query, k = 4, perUrl = 2) => {
 // index is in `only` (default: all) are sent.
 const CLAIM_ANSWER_TOKENS = 1200;
 // Dec 8: per-point judge (see checkClaimsFocused). ASSAY_OLD_JUDGE=1 = old judge, for paired measurement only.
-const pointsJudge = () => !(typeof process !== 'undefined' && process.env && process.env.ASSAY_OLD_JUDGE === '1');
-// Dec 7 (step A): majority-of-3 votes on main claims + catch question tried and removed: on 19 unstable
+const pointsJudge = () => !(typeof process !== 'undefined' && process.env && process.env.ASSAY_OLD_JUDGE === '1');// Dec 7 (step A): majority-of-3 votes on main claims + catch question tried and removed: on 19 unstable
 // reels x2 runs, verdict flips 7/19 with votes vs 5/19 without, right 18 vs 19/38, +19 s per reel.
 // A search engine's result list is not a page about the claim: its titles often
 // echo the post's own words (Nov 27: "FreeUp has low competition" was
@@ -2050,6 +2060,10 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
         '- "contradicted": the quote states otherwise (paid when the post says free, pay far below the claim, not open source, needs a big GPU);',
         '- "exaggerated": real, but the quote shows it is much smaller or narrower than the post says;',
         '- "not_found": no passage settles this point. Use this freely; not mentioned is never contradicted.',
+        // Dec 9, tried and dropped: a line telling the judge that a list / roundup / directory / job board / blog
+        // that only repeats the maker or the post cannot make a point "supported". 30 train reels, paired
+        // (same code, line on/off): raw weak-source answers 11 -> 9 (noise), raw grounded 76 -> 68%, final
+        // contradicted/exaggerated graded wrong 3 -> 6. Final grounded 67 -> 72% but not from fewer weak sources.
       ] : [
         'For each claim give "status":',
         '- "supported": a passage states it;',
@@ -3322,6 +3336,8 @@ export const analyzeReelApi = async (url) => {
   if (claimsData.card && Array.isArray(claimsData.card.items)) {
     const n = dropUnstatedPromises(claimsData.card.items, [media.caption, transcript, ocrText].join(' '));
     if (n) claimsData.droppedPromises = n;
+    // Dec 10: limits printed right next to a kept value ("Remote" | "3 countries") - see limitLines.js.
+    limitsNearValues(claimsData.card.items, [media.caption, transcript].filter(Boolean).join('\n'), ocrText);
   }
   lap('claims');
   jobStage(2);
