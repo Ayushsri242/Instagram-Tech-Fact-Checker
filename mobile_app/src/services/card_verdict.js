@@ -170,7 +170,9 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
     const top = toUsd(real.max, real.currency);
     const ratio = c / top;
     if (ratio <= 1.05) add('pay', 'TRUE', `post figure is inside the official range (${real.value})`);
-    else if (ratio <= 2) add('pay', 'HYPE', `post says "${p.pay}", official top is ${real.value} (up to 2x above)`);
+    // Dec 12: RUBRIC.md "a number is off by 2x or less" = PARTIALLY_TRUE (was HYPE since Nov 28, one level
+    // harsher than the rubric; Dgmssb5PodQ "$5,000 a week" vs official 4,615 USD/week came out HYPE).
+    else if (ratio <= 2) add('pay', 'PARTIALLY_TRUE', `post says "${p.pay}", official top is ${real.value} (up to 2x above)`);
     else add('pay', 'MISLEADING', `post says "${p.pay}", official top is ${real.value} (more than 2x above)`);
   }
 
@@ -334,7 +336,7 @@ export const uncheckedPromises = (card) => {
 // trace shows which rule set the verdict (stage audit: 9 of 11 right reels were right by luck,
 // and nothing recorded which rule decided). Same order and rules as before; a card that crashed
 // ('ERROR') now counts as "could not check" instead of becoming the verdict.
-export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], catches = null, unchecked = [] }) => {
+export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null }) => {
   const card = cardV === 'ERROR' ? null : cardV;
   let v = combineVerdicts(card, oldV, blockTrue);
   const steps = [{ rule: OPEN(card) ? 'old-flow' : 'card', to: v, why: `card=${cardV || '-'} old=${oldV || '-'}${blockTrue ? ' (unchecked offer)' : ''}` }];
@@ -345,6 +347,12 @@ export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], cat
   // old flow's TRUE is not a confirmation of it. Offline (card UNVERIFIED + old TRUE): right 4, wrong 10;
   // the 10 were labelled PARTIALLY_TRUE or MISLEADING (NVIDIA $125 exam, Contra fees, Kaggle v3-8).
   if (v === 'TRUE' && OPEN(card) && unchecked.length) set('promise-unchecked', 'PARTIALLY_TRUE', 'could not confirm: ' + unchecked.join('; '));
+  // Dec 12 (OPPORTUNITY_PLAN O4): an opportunity/gig card's own TRUE does not cover a key promise (pay, who can
+  // join, cost to join) the official pages never answered: not confirmed = at most PARTIALLY_TRUE, never worse.
+  // Tool cards not included (saved runs: ~10 tool reels would change, labels weak). Dgsw1kEt__U: free + open
+  // confirmed, "who can join" (5,000+ star maintainers) not -> was TRUE.
+  const keyGap = unchecked.filter((u) => /: (?:pay|who_can_join|cost_to_join)$/.test(u));
+  if (v === 'TRUE' && card === 'TRUE' && ['opportunity', 'gig', 'gig_list'].includes(cardType) && keyGap.length) set('promise-unconfirmed', 'PARTIALLY_TRUE', 'official pages do not confirm: ' + keyGap.join('; '));
   const head = v === 'TRUE' ? unconfirmedHeadline(checks) : null;
   if (head) set('headline', 'PARTIALLY_TRUE', 'main claim could not be confirmed: ' + head);
   if (v === 'TRUE' && catches && catches.length) set('catch', 'PARTIALLY_TRUE', catches.map((c) => c.catch).join('; '));

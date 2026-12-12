@@ -263,6 +263,16 @@ const resolveItem = async (item, ctx) => {
     }
     if (sources.length && out.exists === NF) { out.exists = 'yes'; out.official_link = 'https://' + dom + '/'; }
   }
+  // Dec 12 (O1 b): the program's own pages the main flow already fetched come first. A site without the
+  // program's name in its host (an aggregator the post printed) is not official once such a page is found.
+  const prog = ctx.type === 'opportunity' ? programPages(item.name, ctx.fetched).filter((p) => !sources.some((s) => urlKey(s.url) === urlKey(p.url))) : [];
+  if (prog.length) {
+    const notOwn = dom && !nameInHost(dom, item.name) && !isJobBoard(dom);
+    if (notOwn) sources.length = 0;
+    sources.unshift(...prog.map((p) => ({ ...p, program: true })));
+    out.program_pages = prog.map((p) => p.url);
+    if (notOwn || out.official_link === NF || /^https?:\/\/[^/]+\/?$/.test(out.official_link)) { out.official_link = prog[0].url; out.exists = 'yes'; }
+  }
   // With the post's own listing found, the site's OTHER listings (same path, another project) are dropped.
   if (out.listing_page) {
     const prefix = out.listing_page.replace(/\/[^/]*\/?$/, '/');
@@ -435,6 +445,45 @@ const PICK = {
   cost_to_join: /free|fee|charge|never ask you to pay|cost to join/gi,
   deadline: /deadline|last date|until|closes on|apply by/gi,
 };
+// Dec 12 (OPPORTUNITY_PLAN O1 b): the program's OWN page among rows the main flow already fetched (no new
+// call). The page names the program (>= 60% of its distinctive name words, at least 2, in title + path) and
+// belongs to it (a distinctive name word in the host, or a job board with a name word in the path). Category
+// words (fellowship, scholar, intern...) name the KIND of program, never who runs it. Job-board listings first,
+// then deeper paths. Offline (trace/o1b_offline.cjs): program page found for 15/21 opportunity items, first pick
+// right on 13/15, no aggregator kept (scholarshipscorner/scholarshiptally -> amgenscholars.com).
+const PROG_GENERIC = new Set('program programme the for and of in a an to with by new official india indian scheme initiative opportunity'.split(' '));
+const progStem = (w) => w.replace(/ies$/, 'y').replace(/(ing|es|s)$/, '');
+const PROG_CAT = new Set('scholar scholarship fellow fellowship intern internship job career recruitment research challenge student academic open source grant award contest hackathon course training school university college visa work hiring'.split(' ').map(progStem));
+const JOB_BOARD = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|workday\.com|smartrecruiters\.com|workable\.com|bamboohr\.com|recruitee\.com|breezy\.hr|jobvite\.com|icims\.com)$/;
+const progWords = (s) => [...new Set(String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ')
+  .filter((w) => w.length >= 3 && !/^(?:19|20)\d\d$/.test(w) && !PROG_GENERIC.has(w)).map(progStem))];
+export const nameInHost = (h, name) => progWords(name).some((w) => w.length >= 4 && !PROG_CAT.has(w) && String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(w));
+export const isJobBoard = (h) => JOB_BOARD.test(host(h));
+const urlKey = (u) => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[#?].*$/, '').replace(/\/$/, '').toLowerCase();
+export const programPages = (name, rows, k = 2) => {
+  const nw = progWords(name);
+  if (!nw.length) return [];
+  const need = nw.length >= 2 ? Math.max(2, Math.ceil(nw.length * 0.6)) : 1;
+  const byUrl = new Map();
+  for (const r of rows || []) {
+    if (!r || !r.url) continue;
+    let u;
+    try { u = new URL(String(r.url).replace(/^https:\/\/r\.jina\.ai\//, '')); } catch (e) { continue; }
+    const h = u.hostname.replace(/^www\./, '');
+    const text = [r.title, r.snippet, r.pagePreview].filter(Boolean).join('\n');
+    const title = r.title || ((String(r.pagePreview || '').match(/^Title:\s*(.+)$/m) || [])[1]) || '';
+    const tw = new Set(progWords(title + ' ' + u.pathname.replace(/[-_/]+/g, ' ')));
+    if (nw.filter((w) => tw.has(w)).length < need) continue;
+    const board = JOB_BOARD.test(h) && nw.some((w) => u.pathname.toLowerCase().includes(w));
+    if (!board && !nameInHost(h, name)) continue;
+    const key = urlKey(u.href);
+    const old = byUrl.get(key);
+    if (old) { if (!old.text.includes(text)) old.text += '\n' + text; continue; }
+    byUrl.set(key, { url: u.href, text, rank: (board ? 100 : 0) + u.pathname.split('/').filter(Boolean).length });
+  }
+  return [...byUrl.values()].sort((a, b) => b.rank - a.rank).slice(0, k).map(({ url, text }) => ({ url, text }));
+};
+
 const CLIENT_PAGE = /pricing|client-help|for-business|enterprise|\/blog|\/about|careers\/?$|case-stud|\/plans?\b/i;
 // Dec 2: Uber, Whop, Whatnot and Etsy job ads leaked employee schedules into gig cards.
 // A career URL counts only when the reel supplied it as this item's exact listing.
@@ -446,11 +495,11 @@ const chunksOf = (text) => {
   return out;
 };
 const pack = (items) => items.map((it, n) => {
-  const pool = it.sources.filter((s) => !CLIENT_PAGE.test(s.url)).flatMap((s) => chunksOf(s.text).map((c) => ({ url: s.url, c, listing: s.listing })));
+  const pool = it.sources.filter((s) => !CLIENT_PAGE.test(s.url)).flatMap((s) => chunksOf(s.text).map((c) => ({ url: s.url, c, listing: s.listing, own: s.listing || s.program })));
   const per = items.length > 3 ? 1 : 2;
   const chosen = [];
   for (const re of Object.values(PICK)) {
-    pool.map((x) => ({ ...x, n: (x.c.match(re) || []).length + (x.listing ? 2 : 0) })).filter((x) => x.n > (x.listing ? 2 : 0))
+    pool.map((x) => ({ ...x, n: (x.c.match(re) || []).length + (x.own ? 2 : 0) })).filter((x) => x.n > (x.own ? 2 : 0))
       .sort((a, b) => b.n - a.n).slice(0, per + 2)
       .filter((x) => !chosen.includes(x)).slice(0, per).forEach((x) => { if (!chosen.some((y) => y.c === x.c)) chosen.push(x); });
   }
@@ -584,10 +633,10 @@ const codeFields = (r) => {
 
 const SYS = 'You read official platform pages precisely. Output strictly valid JSON.';
 
-export const fillOppCard = async (card, { ask, search, postText = '' } = {}) => {
+export const fillOppCard = async (card, { ask, search, postText = '', fetched = [] } = {}) => {
   const items = (card && card.items) || [];
   // About 4 searches per item (site, listing, 2 official pages); no fixed cap on the list.
-  const ctx = { search, searches: 0, type: card && card.type, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(12, items.length * 7) };
+  const ctx = { search, fetched, searches: 0, type: card && card.type, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(12, items.length * 7) };
   const resolved = [];
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
