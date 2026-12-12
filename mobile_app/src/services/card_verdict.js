@@ -149,6 +149,11 @@ const sameUnit = (a, b) => {
 };
 const INDIA_TARGET = /\bindia|indian|₹|rupees?|\blakhs?\b|\brs\.?\s?\d|hindi|tamil|telugu|bengali|marathi/i;
 const SAYS_ANYONE = /anyone|anybody|everyone|worldwide|no matter|any country|all countries|from india|sitting in india/i;
+// Dec 12 (O3): open-door promises and the official words that close the door.
+const SAYS_OPEN_JOIN = /\bno (?:prior |previous )?experience|\bbeginners?\b|\bfreshers?\b|\bno degree|regardless of (?:your |previous |prior )?(?:experience|background)|without (?:any )?(?:experience|degree)|\bno qualifications?\b/i;
+const HARD_LIMIT = /\bmust\b|\brequired?\b|\brequirements?\b|\bminimum\b|\bat least\b|\bor more\b|\d\s?\+|\bonly (?:open|available|for)\b|bachelor|master'?s|\bdegree\b|ph\.?d|years? of (?:\w+ )?experience|work authori[sz]ation|\blocated in\b|\bcitizens?\b/i;
+const AGE_ONLY = /years? old|years? of age|age of majority/i; // age lines belong to the age rule (min_age)
+const OPTIONAL_PAID = /\bpaid (?:[\w-]+ ){0,2}(?:courses?|plans?|tiers?|versions?|options?|add-?ons?|certificat\w*|exams?)\b|\bpremium\b|\bupgrade\b|\boptional\b|\bsome (?:courses?|plans?|programs?)\b[^.]{0,30}\b(?:cost|paid|fee)/i;
 const SAYS_FREE_JOIN = /free|no fee|zero commission|commission[- ]free|no commission|not (?:a )?single rupee/i;
 
 export const oppItemVerdict = (reader, f, ctx = {}) => {
@@ -225,10 +230,24 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
     else if (p.who_can_join && SAYS_ANYONE.test(p.who_can_join)) { checks++; add('age', 'PARTIALLY_TRUE', `post says "${p.who_can_join}", but the minimum age is ${minAge}`); }
   }
 
+  // Dec 12 (OPPORTUNITY_PLAN O3): the post says anyone / beginners / no experience / no degree can join, and the
+  // official eligibility quote sets a hard limit (must, required, minimum, degree, years of experience, work
+  // authorization...) -> PARTIALLY_TRUE with the official words. Only when no India/age reason already covers it;
+  // never harsher (CARD_DESIGN 6: "anyone" vs screening is a gap, not the opposite).
+  const wq = f.who_can_join && f.who_can_join.value && f.who_can_join.value !== NF ? String(f.who_can_join.quote || '') : '';
+  if (wq && p.who_can_join && (SAYS_ANYONE.test(p.who_can_join) || SAYS_OPEN_JOIN.test(p.who_can_join))
+    && HARD_LIMIT.test(wq) && !AGE_ONLY.test(wq) && !out.some((r) => r.field === 'india' || r.field === 'age')) {
+    checks++; add('requirements', 'PARTIALLY_TRUE', `post says "${p.who_can_join}", official page: "${wq.slice(0, 160)}"`);
+  }
+
   const fee = f.cost_to_join && String(f.cost_to_join.value || '');
+  // Dec 12 (O3): a fee line about OPTIONAL paid extras ("Paid self-paced courses start at $30", premium, upgrade) does
+  // not make a free post's promised item paid (DgK7-9vBXEw: the post's courses are free) -> at most PARTIALLY_TRUE.
+  const extrasOnly = /^fee/.test(fee) && OPTIONAL_PAID.test(String((f.cost_to_join && f.cost_to_join.quote) || ''));
   if (/^fee/.test(fee)) {
     checks++;
-    if (p.cost_to_join && SAYS_FREE_JOIN.test(p.cost_to_join)) add('cost_to_join', 'MISLEADING', `post says "${p.cost_to_join}", but joining costs ${fee}`);
+    if (extrasOnly && p.cost_to_join && SAYS_FREE_JOIN.test(p.cost_to_join)) add('cost_to_join', 'PARTIALLY_TRUE', `post says "${p.cost_to_join}"; the official page also lists paid options: "${String(f.cost_to_join.quote).slice(0, 120)}"`);
+    else if (p.cost_to_join && SAYS_FREE_JOIN.test(p.cost_to_join)) add('cost_to_join', 'MISLEADING', `post says "${p.cost_to_join}", but joining costs ${fee}`);
     else add('cost_to_join', 'PARTIALLY_TRUE', `joining costs ${fee} (post does not say)`);
   } else if (fee === 'free' && p.cost_to_join) { checks++; add('cost_to_join', 'TRUE', 'free to join'); }
 
