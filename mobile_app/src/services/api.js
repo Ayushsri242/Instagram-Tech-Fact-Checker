@@ -7,10 +7,10 @@ import { logRun } from './runlog';
 import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
-import { fillOppCard, parsePay as parseOppPay, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
+import { fillOppCard, parsePay as parseOppPay, payInUnit, REQ_CATS, keepCodeFieldsOnly } from './opp_card';
 import { quoteInPassage, numbersAgree } from './quoteMatch';
 import { findCatches } from './catch';
-import { limitLinesFirst, limitLines, ownBrandPage, limitLinesOn, postLimitLines, limitsNearValues } from './limitLines';
+import { limitLinesFirst, limitLines, ownBrandPage, limitLinesOn, postLimitLines, limitsNearValues, FREE_PROMISE, COST_LINE, oldLimits } from './limitLines';
 import { officialSpec, sourceKind, postShingles, echoShare, ACHIEVEMENT } from './sources';
 import { dropUnstatedPromises } from './valueEvidence';
 import { toolVerdict, oppVerdict, matchesOfferSource, decideVerdict, uncheckedPromises } from './card_verdict';
@@ -765,7 +765,7 @@ let cardFlow = true;
 export const setCardFlow = (on) => { cardFlow = Boolean(on); };
 const CARD_TOOL_TYPES = new Set(['tool', 'tool_list', 'workflow']);
 const CARD_EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
-const runCardFlow = async (apiKey, card, transcript, ocrText) => {
+const runCardFlow = async (apiKey, card, transcript, ocrText, fetched = []) => {
   if (!cardFlow || !card || !(CARD_TOOL_TYPES.has(card.type) || CARD_EARNING_TYPES.has(card.type))) return null;
   const t0 = Date.now();
   const earning = CARD_EARNING_TYPES.has(card.type);
@@ -776,11 +776,11 @@ const runCardFlow = async (apiKey, card, transcript, ocrText) => {
     const search = (qs) => TechFactChecker.gatherEvidence(qs);
     delete modelsUsed.card;
     let filled = earning
-      ? await fillOppCard(card, { ask, search, postText })
+      ? await fillOppCard(card, { ask, search, postText, fetched })
       : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText });
     // Backup model answered: money cards keep only what code read itself.
     if (earning && /qwen/i.test(modelsUsed.card || '')) filled = keepCodeFieldsOnly(filled);
-    const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled, { postText });
+    const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, payInUnit, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled, { postText });
     // Nov 29 backup test: without Exa, DuckDuckGo blocks and Bing returns little, so most fields stay
     // "not found". The card says so instead of looking empty.
     const health = String((await TechFactChecker.getLastSearchHealth().catch(() => '')) || '');
@@ -2009,11 +2009,25 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
   const nameTerms = new Set(termsOf(names));
   const limitChunks = (rows || []).filter((r) => r && /^Official limit lines:/.test(r.pagePreview || ''))
     .map((r) => ({ row: r, text: String(r.pagePreview).split(' || ')[0], kind: sourceKind(r.url, spec), limit: true }));
+  // Dec 11 (session 6): "Official cost lines" (limitLines.js) - seated only by the free-claim rule in pick().
+  const costChunks = (rows || []).map((r) => r && String(r.pagePreview || '').match(/(?:^|\s\|\|\s)(Official cost lines: .*?)(?:\s\|\|\s|$)/))
+    .map((m, i) => m && ({ row: rows[i], text: m[1], kind: sourceKind(rows[i].url, spec), limit: true })).filter(Boolean);
   const pick = (c) => {
     const out = pickRanked(c);
     const words = new Set(termsOf(c.claim).filter((w) => w.length >= 4 && !nameTerms.has(w)));
-    const lim = limitChunks.find((ch) => !out.some((o) => o.row === ch.row && o.text.startsWith('Official limit lines:')) && termsOf(ch.text).some((w) => words.has(w)));
-    return lim ? [...out, lim].slice(0, PASSAGE_IDS.length) : out;
+    const free = limitChunks.filter((ch) => !out.some((o) => o.row === ch.row && o.text.startsWith('Official limit lines:')));
+    const shared = free.filter((ch) => termsOf(ch.text).some((w) => words.has(w)));
+    // Dec 11 (session 6, catch group 3): a MAIN free / open-source / 100% claim also gets a COST or cloud-only limit line
+    // of a page whose brand the claim names, shared word or not: Opik's "Ollie is available in all cloud versions"
+    // never reached "Opik is 100% open-source", Harness 2's "incur API costs" never reached "completely free".
+    // Up to 2 lines, shared-word lines first. Offline (73 train reels): any line + "every/all/any" claims gave noise
+    // on 9 of 17 reels (licence text, other sites' pricing: start.me, mobbin) -> cost lines + brand named only.
+    // ASSAY_OLD_LIMITS=1 (runner only) = old one-seat rule.
+    const wide = !oldLimits() && c.main !== false && FREE_PROMISE.test(String(c.claim || ''));
+    const costLines = wide ? [...free, ...costChunks].filter((ch) => COST_LINE.test(ch.text) && ownBrandPage(ch.row.url, c.claim)
+      && !out.some((o) => o.row === ch.row && o.text === ch.text)) : [];
+    const lims = wide ? [...new Set([...shared, ...costLines])].slice(0, 2) : shared.slice(0, 1);
+    return [...out, ...lims].slice(0, PASSAGE_IDS.length);
   };
   const pickRanked = (c) => {
     const k = c.main === false ? 2 : 4;
@@ -2129,8 +2143,12 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       const status = ['supported', 'contradicted', 'exaggerated'].includes(pt && pt.status) ? pt.status : 'not_found';
       const m = String((pt && pt.passage) || '').match(/(\d+)([a-l])/i);
       const p = m && Number(m[1]) - 1 === idx ? it.passages[PASSAGE_IDS.indexOf(m[2].toLowerCase())] : null;
+      // Dec 10 (B1 trace): a point's quote is number-checked against THAT point, not the whole claim.
+      // Before, "minimum pay $50" + "$50-$250" failed because the claim also said $400, and "Amgen 2027 ...
+      // SGD 6,000" failed on 2027 (train: 18 main claim-rounds in 11 reels). Offline: 8 main claims in 3 reels
+      // not_found -> supported, all hand-checked right, 0 other changes.
       const ok = status !== 'not_found' && p && pt.quote && quoteInPassage(pt.quote, p.text)
-        && (status !== 'supported' || numbersAgree(it.c.claim, pt.quote));
+        && (status !== 'supported' || numbersAgree(String((pt && pt.point) || it.c.claim), pt.quote));
       return { status: ok ? status : 'not_found', quote: pt && pt.quote, p, point: String((pt && pt.point) || '').slice(0, 80) };
     });
     const pick = (s) => pts.find((x) => x.status === s);
@@ -2138,7 +2156,13 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
     const all = pts.every((x) => x.status === 'supported');
     const lead = neg || (all ? pts[0] : null);
     const points = pts.map((x) => ({ point: x.point, status: x.status }));
-    if (!lead) return { it, status: 'not_found', a: { ...a, search: a.search }, p: null, points };
+    // Dec 11 (session 5, B fix): a claim that is not fully proven keeps the points that ARE proven (same checks:
+    // quote in its passage, numbers vs the point), with quote + url. Claim status stays not_found (no verdict change).
+    // Train trace: 9 main facts in 5 reels were judged right but lost ("pays" proven, "zero experience" not found).
+    // An award/ranking figure only the maker's own page states is not a proof (same rule as below).
+    const proven = pts.filter((x) => x.status === 'supported' && !(x.p.kind === 'official' && ACHIEVEMENT.test(String(it.c.claim || ''))))
+      .map((x) => ({ point: x.point, quote: x.quote, url: x.p.row.url }));
+    if (!lead) return { it, status: 'not_found', a: { ...a, search: a.search }, p: null, points, proven };
     // Several supported points from ONE passage: their quotes together; else the first point's quote.
     const same = all && pts.every((x) => x.p === lead.p);
     const quote = same && pts.length > 1 ? pts.map((x) => x.quote).join(' ... ') : lead.quote;
@@ -2161,6 +2185,7 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
     }
     if (r.status !== 'not_found') {
       Object.assign(target, { status: r.status, quote: r.a.quote, source: 'passage', url: r.p.row.url, verified: true, ...(r.points ? { points: r.points } : {}) });
+      delete target.proven;
       changed += 1;
       if (r.status !== 'supported') negative.push(r.it);
     } else if (!['supported', 'contradicted', 'exaggerated'].includes(target.status) || (pointsJudge() && !target.verified)) {
@@ -2171,7 +2196,14 @@ export const checkClaimsFocused = async (apiKey, checks, rows, claimsData, post 
       target.status = 'not_found';
       delete target.quote; delete target.source; delete target.url;
       if (r.a.search) target.search = r.a.search;
-      if (r.points) target.points = r.points; // partly proven claims keep which points were found
+      // Partly proven claims keep which points were found. Dec 11 (B fix): a later round with FEWER proven points
+      // no longer replaces an earlier one (FreeUp: round 1 proved "earn in dollars" from the official page,
+      // round 2 found nothing and wiped it).
+      const had = (target.proven || []).length;
+      if (r.points && (r.proven || []).length >= had) {
+        target.points = r.points;
+        if (r.proven && r.proven.length) target.proven = r.proven; else delete target.proven;
+      }
     }
   }
   // Nov 25: a "contradicted" or "exaggerated" answer is asked once more, alone
@@ -2620,7 +2652,9 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
       // Money: a "contradicted" pay claim is re-graded by its numbers (payGapStatus).
       const graded = ok && opts.money && status === 'contradicted' && PAY_CLAIM.test(c.claim || '') ? (payGapStatus(c.claim, c.quote) || status) : status;
       if (graded !== status) notes.push(`Pay gap re-graded ${status} -> ${graded}: "${cleanLine(c.claim)}" vs "${c.quote}"`);
-      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}), ...(c && c.points ? { points: c.points } : {}), ...(c && c.bigJudge ? { bigJudge: c.bigJudge } : {}) };
+      // Dec 11 (B fix): proven points of a not-fully-proven claim pass the same listing gate as a claim quote.
+      const proven = !ok && c && Array.isArray(c.proven) ? c.proven.filter((x) => offerSource(x.url)) : [];
+      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}), ...(c && c.points ? { points: c.points } : {}), ...(proven.length ? { proven } : {}), ...(c && c.bigJudge ? { bigJudge: c.bigJudge } : {}) };
     });
     if (wrongOfferSources) notes.push(`Discarded ${wrongOfferSources} claim checks without a quote from the matching listing.`);
     const main = checks.filter((c) => c.main);
@@ -3672,7 +3706,8 @@ export const analyzeReelApi = async (url) => {
   }
   const verdictRaw = report.verdict;
   // Check the offer before normalizing the old result so both paths can use its exact listing.
-  let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText);
+  // Dec 12 (O1 b): every row the search steps fetched, so the card can find the program's own page.
+  let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText, evidence);
   // Dec 8 (fix B): limit lines from the card's own pages (the product site read in full, READMEs of
   // list items) feed only the catch question below; the full pages are not kept in the result.
   const cardLimitRows = [];
@@ -3795,7 +3830,7 @@ export const analyzeReelApi = async (url) => {
   // Dec 4 (step 3) hype rule, Dec 5 headline step A and catch question: all decided in decideVerdict
   // (card_verdict.js), which records every step in card.decision.
   if (cardResult) {
-    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult) };
+    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type };
     let d = decideVerdict(inputs);
     // Catch question: a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
     // Dec 8: also on PARTIALLY_TRUE, so the user sees the catch (user: "PT with the right catch counts").

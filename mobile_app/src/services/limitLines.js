@@ -22,17 +22,25 @@ export const ownBrandPage = (url, postText) => {
   return brand.length >= 4 && flat(postText).includes(brand);
 };
 
+// Dec 11 (session 6, catch group 3): a "free" / open-source / "100%" promise is narrowed by a COST or
+// cloud-only line even when they share no word ("free" is a stop word): Harness 2's "Model-backed runs incur
+// API costs" (official repo page) never became a limit line for "completely free". Such lines pass on the
+// own page when the promise text has one of these words. ASSAY_OLD_LIMITS=1 (runner only) = old behaviour.
+export const FREE_PROMISE = /\bfree\b|\$0\b|\bno cost\b|open[- ]?source|100\s?%|\bcompletely\b|\bunlimited\b/i;
+export const COST_LINE = /\bincurs? (?:\w+ )?costs?|\bapi costs?|\bpaid (?:plan|tier|subscription)|\brequires? (?:a |an )?(?:paid|subscription)|\b(?:use|uses|consume|consumes|cost|costs) (?:\w+ )?credits|\bcredits (?:are|per|each)|\benterprise (?:plan|edition|tier)|\bcloud versions?|\bonly available (?:on|in|for)|\bavailable only (?:on|in|for|to)|\bup to \**\d[\d,]*\** \w+ ?(?:\/|per|a) ?(?:month|day)/i;
+export const oldLimits = () => typeof process !== 'undefined' && process.env && process.env.ASSAY_OLD_LIMITS === '1';
 // Sentences of the full page with a limit phrase and a promise word (item names do not count).
 export const limitLines = (text, promiseText, names = [], max = 4) => {
   const nameWords = new Set(names.flatMap(words));
   const pw = new Set(words(promiseText).filter((w) => !nameWords.has(w)));
-  if (!pw.size) return [];
+  const freePromise = !oldLimits() && FREE_PROMISE.test(String(promiseText || ''));
+  if (!pw.size && !freePromise) return [];
   const t = String(text || '').replace(/<[^>]+>/g, ' ').replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\]\([^)]*\)/g, ']').replace(/\s+/g, ' ');
   const out = [];
   for (const x of t.split(/(?<=[.!?])\s+|\s(?=#{1,4} )|\s\*\s/)) {
     const s = x.trim();
     if (s.length < 25 || s.length > 320 || !LIMIT_LINE.test(s) || JUNK.test(s)) continue;
-    if (!words(s).some((w) => pw.has(w)) || out.includes(s)) continue;
+    if (!(words(s).some((w) => pw.has(w)) || (freePromise && COST_LINE.test(s))) || out.includes(s)) continue;
     out.push(s);
     if (out.length >= max) break;
   }
@@ -109,16 +117,30 @@ export const limitsNearValues = (items, caption, screenText, max = 3) => {
 export const limitLinesOn = () => !(typeof process !== 'undefined' && process.env && process.env.ASSAY_NO_LIMIT_LINES === '1');
 
 // Rows that kept their full page text (fullText) get their limit lines first; fullText is then dropped.
+// Dec 11 (session 6, catch group 3): an own-brand SEARCH row (a repo file, the site root) has no fullText;
+// its page text is searched too (Harness 2's docs/EXPERIMENTS.md "incur API costs" sat in a search row).
+// Lines found only this new way (search row, or cost line without a promise word) go in a separate
+// "Official cost lines:" block: only a free / open-source claim naming the brand seats them (api.js pick), and
+// the catch question does not treat them as checked limit lines. Offline: seating them by shared word put
+// other sites' pricing (start.me, mobbin) and licence text on unrelated claims in 7 reels.
+const COST_HEAD = /^Official (?:limit|cost) lines:/;
 export const limitLinesFirst = (rows, { postText = '', promiseText = '', names = [] } = {}) => {
   let n = 0;
   if (!limitLinesOn()) { for (const r of rows || []) if (r) delete r.fullText; return 0; }
+  const nameWords = new Set(names.flatMap(words));
+  const pw = new Set(words(promiseText).filter((w) => !nameWords.has(w)));
   for (const r of rows || []) {
-    if (!r || !r.fullText) continue;
-    const full = r.fullText;
-    delete r.fullText;    if (/^Official limit lines:/.test(r.pagePreview || '') || !ownBrandPage(r.url, postText)) continue;
+    if (!r || !(r.fullText || (!oldLimits() && r.pagePreview))) continue;
+    const fromPage = Boolean(r.fullText);
+    const full = r.fullText || r.pagePreview;
+    delete r.fullText;
+    if (COST_HEAD.test(r.pagePreview || '') || !ownBrandPage(r.url, postText)) continue;
     const lines = limitLines(full, promiseText, names);
-    if (!lines.length) continue;
-    r.pagePreview = 'Official limit lines: ' + lines.join(' | ').slice(0, 700) + ' || ' + (r.pagePreview || '');
+    const strong = fromPage ? lines.filter((s) => words(s).some((w) => pw.has(w))) : [];
+    const cost = oldLimits() ? [] : lines.filter((s) => !strong.includes(s) && COST_LINE.test(s));
+    if (!strong.length && !cost.length) continue;
+    r.pagePreview = (strong.length ? 'Official limit lines: ' + strong.join(' | ').slice(0, 700) + ' || ' : '') +
+      (cost.length ? 'Official cost lines: ' + cost.join(' | ').slice(0, 700) + ' || ' : '') + (r.pagePreview || '');
     n++;
   }
   return n;

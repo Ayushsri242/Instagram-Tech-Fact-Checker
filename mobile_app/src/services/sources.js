@@ -10,7 +10,19 @@ const NOT_OWN = /(^|\.)(trustpilot\.com|reddit\.com|duckduckgo\.com|bing\.com|go
 
 const hostOf = (u) => String(u || '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0];
 const flat = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const site = (h) => { const p = h.split('.'); return p.length > 2 && !/^(co|com|org|ac|gov|net|edu)$/.test(p[p.length - 2]) ? p.slice(-2).join('.') : p.slice(-3).join('.'); };
+// Dec 10 (catch audit): hosting platforms are many people's sites. Extraction gave domain "huggingface.co"
+// (5 reels), "gitlab.com", "getcleanly.vercel.app", "grapedjuice.github.io"; every page on that platform
+// was then OFFICIAL - openai/whisper-large-v3 for Whistle, another user's LoRA repo for Moss (whose "only ...
+// txtfusion" line became a catch). Repo hosts now work like GitHub (the repo path decides); on shared
+// hosting the full subdomain is the site.
+const REPO_HOST = /^(?:huggingface\.co|hf\.co|gitlab\.com)$/;
+const TENANT_HOST = /\.(?:vercel\.app|netlify\.app|github\.io|gitlab\.io|pages\.dev|web\.app|firebaseapp\.com|notion\.site|replit\.app|streamlit\.app|onrender\.com|herokuapp\.com|glitch\.me|framer\.website|webflow\.io|wixsite\.com|carrd\.co)$/;
+// Path of a repo page as owner/repo (Hugging Face "spaces/", "datasets/", "models/" prefixes dropped).
+const repoPath = (path) => String(path || '').toLowerCase().replace(/^(?:spaces|datasets|models)\//, '');
+const site = (h) => {
+  if (TENANT_HOST.test(h)) return h;
+  const p = h.split('.'); return p.length > 2 && !/^(co|com|org|ac|gov|net|edu)$/.test(p[p.length - 2]) ? p.slice(-2).join('.') : p.slice(-3).join('.');
+};
 
 // What counts as "own" for this post: the sites and repos the post or the claim reader name,
 // and the names of the things the post is about.
@@ -20,10 +32,13 @@ const site = (h) => { const p = h.split('.'); return p.length > 2 && !/^(co|com|
 export const officialSpec = ({ domains = [], repos = [], names = [], author = '' }) => {
   const who = flat(String(author || '').replace(/\.[a-z]{2,8}$/i, ''));
   const notWho = (k) => who.length < 4 || k !== who;
+  // A repo-host domain with a path ("huggingface.co/Cactus-Compute/whistle") names a repo, not a site.
+  const repoDomains = domains.map((d) => String(d || '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, ''))
+    .filter((d) => REPO_HOST.test(d.split('/')[0])).map((d) => repoPath(d.split('/').slice(1).join('/')));
   return {
-    sites: [...new Set(domains.map(hostOf).filter((h) => /\.[a-z]{2,}$/.test(h) && !NOT_OWN.test(h)).map(site)
+    sites: [...new Set(domains.map(hostOf).filter((h) => /\.[a-z]{2,}$/.test(h) && !NOT_OWN.test(h) && !REPO_HOST.test(h)).map(site)
       .filter((s) => notWho(flat(s.split('.')[0]))))],
-    repos: [...new Set(repos.map((r) => String(r || '').toLowerCase().replace(/^https?:\/\/github\.com\//, '').split('/').slice(0, 2).join('/')).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)))],
+    repos: [...new Set([...repos, ...repoDomains].map((r) => String(r || '').toLowerCase().replace(/^https?:\/\/(?:github\.com|huggingface\.co|gitlab\.com)\//, '').split('/').slice(0, 2).join('/')).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)))],
     names: [...new Set(names.map(flat).filter((k) => k.length >= 4 && notWho(k)))],
   };
 };
@@ -42,6 +57,13 @@ export const sourceKind = (url, spec) => {
   // on 316 graded non-official "supported" answers it hit 19 weak and 19 good ones.
   if (/(^|\.)(beehiiv\.com|substack\.com)$/.test(h)) return 'repost';
   if (/^(github\.com|raw\.githubusercontent\.com)$/.test(h)) return spec.repos.some((r) => path.startsWith(r + '/') || path === r) ? 'official' : 'other';
+  if (REPO_HOST.test(h)) {
+    const rp = repoPath(path);
+    if (spec.repos.some((r) => rp.startsWith(r + '/') || rp === r)) return 'official';
+    // Or the repo's own name is the product's name ("Moss-image-nsfw-uncensored-lora-GGUF" for Moss-image-nsfw-uncensored-lora).
+    const repo = flat(rp.split('/')[1] || '');
+    return spec.names.some((k) => repo.length >= 4 && (repo === k || (repo.startsWith(k) && repo.length <= k.length + 6))) ? 'official' : 'other';
+  }
   if (NOT_OWN.test(h)) return 'other';
   if (spec.sites.includes(site(h))) return 'official';
   // A host carrying the product's name ("opentrain.ai" for OpenTrain AI), as isOfficialRow does.

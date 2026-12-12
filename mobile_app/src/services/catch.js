@@ -20,6 +20,25 @@ const host = (u) => (String(u || '').match(/^https?:\/\/([^/]+)/i) || [])[1] || 
 // (1 right, 1 wrong: "the only module that opens a network connection" does narrow "fully offline").
 const SETUP = /\b(?:node(?:\.?js)?|python|rust(?:up)?|cargo|npm|pip|docker|java|jdk|ffmpeg|homebrew|brew|cmake|toolchain|sdk|librar(?:y|ies)|packages?|dependenc\w*|install\w*|version|account|sign[- ]?in|log[- ]?in|api keys?|service keys?|tokens?)\b|>=|\d+(?:\.\d+)*\+/i;
 const PAID = /\b(?:paid|enterprise|pro plan|premium|subscription|credits?|billing|pricing|purchase|license fee)\b|[$€£₹]\s?\d/i;
+// Dec 10 (catch hand check): 8 of 12 shown catches were not real and each turned an honest TRUE into PARTIALLY_TRUE;
+// 6 were technical detail read as a limit on the person ("This repository contains the LoRA adapter only", "loads
+// only data: resources", "32-second preview" = a video, "may not change a license key, a usage limit").
+// A catch must now NAME a user-facing limit: money/paid plan, access (waitlist, beta, unavailable), country/age,
+// platform or hardware, cloud-only or retired, a capped free plan, a payout condition, a non-commercial license.
+// On all 21 catches ever shown: drops 9, all 9 wrong; keeps 12 (4 real seen in hand check + Ollie, Useme invoice...,
+// 3 still wrong). Labelled exam (75): real kept 15/19.
+// Tried and dropped: asking the confirm question as a kind (user_limit/technical/setup...) - 15/19 real but 34/56
+// bad kept, same as now; quote must share a word with the promise - kept only 4-5/19 real.
+const USER_LIMIT = [
+  /[$€£₹]\s?\d|\b\d+\s?(?:usd|eur|inr)\b|\bpaid (?:plans?|tiers?|subscriptions?|users?|version|accounts?)\b|\bsubscriptions?\b|\bcredits?\b|\bpro plan\b|\benterprise\b|\bpremium\b|\bfees?\b|\bdeposit\b|\bbilled?\b|\bbills\b|\/mo\b|per month/i,
+  /\bwaitlist|invite[- ]only|by invitation|early access|\b(?:in|public|research|private|limited) (?:preview|beta)\b|\bstill in beta\b|\bin beta\b|ancora in beta|not (?:yet )?available|unavailable/i,
+  /\bcountr(?:y|ies)\b|\bregions?\b|\bresidents?\b|\b(?:18|21)\+|\b(?:aged?|ages) \d/i,
+  /\bonly\b[^.]{0,60}\b(?:windows|mac ?os|macos|linux|ios|android|iphone|apple silicon|chrome)\b|\b(?:windows|macos|linux|ios|android)\b[^.]{0,20}\bonly\b|\bGPU\b|\bVRAM\b|\b\d+\s?GB\b|\bmacOS \d+\+|\biOS \d+\+/i,
+  /\bonly (?:available )?(?:on|in) (?:the )?cloud|\bcloud[- ]only\b|\bcloud version\b|\bretired\b|\bdeprecated\b|\bdiscontinued\b|\bno longer\b|\bshut(?:ting)? down\b|\bsunset\b/i,
+  /\bfree (?:plan|tier|version)\b[^.]{0,50}\b(?:limit\w*|only|\d+)|\blimited (?:number|usage|to \d)|\b\d+ (?:calls|requests|messages|minutes|credits)\b[^.]{0,20}\b(?:a|per) (?:day|month)\b|limited per ip/i,
+  /\bnon-?commercial\b|\bincurs? (?:\w+ )?costs?\b|\bonly (?:a )?\d+\s?%|\bshare of the\b|\binvoice\b|\bminimum payout\b|\bpayout threshold\b/i,
+];
+export const userLimit = (q) => USER_LIMIT.some((r) => r.test(String(q || '')));
 export const weakQuote = (q) => {
   const t = String(q || '');
   if (/\b(?:requires?|required|needs?|must)\b/i.test(t) && SETUP.test(t) && !PAID.test(t) && !/\b(?:GPU|VRAM|RAM|GB)\b/.test(t)) return 'setup';
@@ -101,7 +120,7 @@ export const findCatches = async ({ card, checks, rows, names, ask, official }) 
       const src = pass[Number(c.passage) - 1];
       const q = norm(c.quote);
       if (!p || !src || q.length < 8 || !norm(src.s).includes(q) || (!src.limit && !STRONG.test(String(c.quote))) || RATE_ONLY.test(String(c.quote))) continue;
-      if (weakQuote(c.quote) || !ownPage(src.url, official, names)) continue;
+      if (weakQuote(c.quote) || !userLimit(c.quote) || !ownPage(src.url, official, names)) continue;
       found.push({ promise: p.text, catch: String(c.catch || '').slice(0, 100), quote: String(c.quote), url: src.url });
     }
   } catch (e) {
