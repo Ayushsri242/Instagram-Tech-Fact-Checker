@@ -71,24 +71,70 @@ const EARN_WORDS = /\bearn\w*|\bget paid\b|\bpaid\b|\bpayouts?\b|\brewards?\b|\b
 const CLIENT_SIDE = /client|customer|for business|businesses|enterprise|hire (?:an?|top|our)|hiring cost|pricing|price per|contract initiation|you will pay|per seat|subscription|plans? start|talent fee|platform fee|median \$/i;
 
 // Pay figures parsed by code from the quote: "$15 - $40 per hour" -> 15, 40, USD, hour.
-export const parsePay = (quote) => {
+// Only figures next to a currency sign or word: "$12 for 30 messages" is 12, not 30.
+const MONEY_NUM = /(?:[$₹€£]|\b(?:usd|inr|eur|gbp|rs\.?)\s?)\s?(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\b|(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\s*(?:usd|inr|eur|gbp|dollars?|rupees|euros?)\b/gi;
+const curOf = (s) => (/₹|\brs\.?\s?\d|\binr\b|rupee/i.test(s) ? 'INR' : /€|\beur/i.test(s) ? 'EUR' : /£|\bgbp/i.test(s) ? 'GBP' : /\$|usd|dollar/i.test(s) ? 'USD' : null);
+const WORD_NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const parsePayClause = (clause) => {
   // Dec 4: a range whose top is below its bottom is an OCR cut ("$60-$1" from "$60-$180"):
   // keep the first figure only, so a garbled screen figure is never read as a pay promise.
-  const q = String(quote || '').replace(/([$₹€£]\s?(\d[\d,]*(?:\.\d+)?))\s*[-–]\s*[$₹€£]?\s?(\d[\d,]*(?:\.\d+)?)(?!\s*(?:k\b|lakh|\d))/gi,
+  const q = String(clause || '').replace(/([$₹€£]\s?(\d[\d,]*(?:\.\d+)?))\s*[-–]\s*[$₹€£]?\s?(\d[\d,]*(?:\.\d+)?)(?!\s*(?:k\b|lakh|\d))/gi,
     (all, first, a, b) => (parseFloat(b.replace(/,/g, '')) < parseFloat(a.replace(/,/g, '')) ? first : all));
-  const cur = /₹|\brs\.?\s?\d|\binr\b|rupee/i.test(q) ? 'INR' : /€|\beur/i.test(q) ? 'EUR' : /£|\bgbp/i.test(q) ? 'GBP' : /\$|usd|dollar/i.test(q) ? 'USD' : null;
-  // Only figures next to a currency sign or word: "$12 for 30 messages" is 12, not 30.
-  const MONEY_NUM = /(?:[$₹€£]|\b(?:usd|inr|eur|gbp|rs\.?)\s?)\s?(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\b|(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?)?\s*(?:usd|inr|eur|gbp|dollars?|rupees|euros?)\b/gi;
-  const nums = [...q.matchAll(MONEY_NUM)].map((m) => {
+  // Dec 12: one amount listed in several currencies ("4,615 USD / 3,440 GBP / 6,470 CAD / 4,110 EUR") was read
+  // as EUR 6,470 (currency = first one found anywhere, max = biggest number). Each figure now has its own
+  // currency and only figures in the first figure's currency are kept.
+  const figs = [...q.matchAll(MONEY_NUM)].map((m) => {
     const v = parseFloat(String(m[1] || m[3]).replace(/,/g, ''));
     const mult = m[2] || m[4] || '';
-    return /lakh/i.test(mult) ? v * 100000 : /k/i.test(mult) ? v * 1000 : v;
-  }).filter((v) => v > 0 && v < 10000000);
+    return { v: /lakh/i.test(mult) ? v * 100000 : /k/i.test(mult) ? v * 1000 : v, cur: curOf(m[0]) };
+  }).filter((x) => x.v > 0 && x.v < 10000000);
+  if (!figs.length) return null;
+  const cur0 = figs[0].cur || curOf(q);
+  const nums = figs.filter((x) => !x.cur || !cur0 || x.cur === cur0).map((x) => x.v);
   const adverb = (q.match(/\b(hourly|weekly|monthly|daily|yearly|annual)\b/i) || [])[1];
   const unit = (q.match(/(?:per|\/|an?|each)\s*(?:[a-z]+\s)?(hour|hr|task|study|session|survey|test|review|minute|min|day|week|month|year|project|submission|participant|audio hour)/i) || [])[1] || null;
-  if (!nums.length) return null;
   const fromAdverb = adverb && { hourly: 'hour', weekly: 'week', monthly: 'month', daily: 'day', yearly: 'year', annual: 'year' }[adverb.toLowerCase()];
-  return { min: Math.min(...nums), max: Math.max(...nums), currency: cur, unit: unit ? unit.replace(/^hr$/i, 'hour').replace(/^min$/i, 'minute').toLowerCase() : fromAdverb || null };
+  const out = { min: Math.min(...nums), max: Math.max(...nums), currency: cur0, unit: unit ? unit.replace(/^hr$/i, 'hour').replace(/^min$/i, 'minute').toLowerCase() : fromAdverb || null };
+  // Dec 12: a total for a stated duration ("$73,000 in four months", "₹50,000 for 8 weeks") is kept as a total
+  // with its length in weeks, so it can be compared with a weekly/monthly official figure.
+  const dur = !out.unit && q.match(/\b(?:in|for|over)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(weeks?|months?|years?)\b/i);
+  if (dur) {
+    const n = Number(dur[1]) || WORD_NUM[dur[1].toLowerCase()];
+    out.unit = 'total';
+    out.weeks = n * ({ w: 1, m: 52 / 12, y: 52 }[dur[2][0].toLowerCase()]);
+  }
+  return out;
+};
+// Dec 12 (fresh reel Df8MGLvpeDE): "$73,000 in four months; Weekly stipend of 4,615 USD" was read as ONE range
+// $4,615-$73,000 PER WEEK (biggest figure + the only unit word) -> "more than 2x above" -> honest post MISLEADING.
+// Each clause (split at ; | new line - the reader joins pay figures with "; ") is now read on its own. Clauses
+// with the same unit (or none) merge as before; otherwise the first clause with a unit is the answer and every
+// clause is in `parts`, so the verdict can compare the one in the official unit.
+export const parsePay = (quote) => {
+  const all = String(quote || '').split(/[;|\n]+/).map(parsePayClause).filter(Boolean);
+  if (!all.length) return null;
+  // Clauses in another currency than the first are the same pay restated ("$0.30; ...; RS 0,75" was read as
+  // ₹0.10-75 for every clause); offline Dec 12: 2 of 67 saved pay texts.
+  const cur0 = (all.find((p) => p.currency) || {}).currency;
+  const parts = all.filter((p) => !p.currency || !cur0 || p.currency === cur0);
+  const units = new Set(parts.map((p) => p.unit).filter(Boolean));
+  if (units.size <= 1 && !parts.some((p) => p.unit === 'total')) {
+    return { min: Math.min(...parts.map((p) => p.min)), max: Math.max(...parts.map((p) => p.max)), currency: cur0 || null, unit: [...units][0] || null };
+  }
+  const main = parts.find((p) => p.unit && p.unit !== 'total') || parts[0];
+  return { ...main, parts };
+};
+// Dec 12: the post's figure in the official figure's unit, if any clause gives it (directly, or as a total
+// over a stated duration converted to per week / per month). null = not comparable, nothing is decided.
+export const payInUnit = (claim, unit) => {
+  if (!claim || !unit) return null;
+  const u = (x) => String(x || '').toLowerCase().replace(/^audio /, '').replace(/s$/, '').replace(/^hr$/, 'hour');
+  const all = claim.parts || [claim];
+  const same = all.filter((p) => p.unit && u(p.unit) === u(unit));
+  if (same.length) return { ...same[0], max: Math.max(...same.map((p) => p.max)) };
+  const perWeek = { week: 1, month: 52 / 12 }[u(unit)];
+  const tot = all.find((p) => p.unit === 'total' && p.weeks > 0);
+  return tot && perWeek ? { ...tot, max: (tot.max / tot.weeks) * perWeek, min: (tot.min / tot.weeks) * perWeek, unit: u(unit), fromTotal: true } : null;
 };
 
 const passagesFor = (text, k = 4) => {

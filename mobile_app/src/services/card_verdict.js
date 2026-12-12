@@ -159,8 +159,11 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   if (f.exists === 'yes') { checks++; add('exists', 'TRUE', 'official site found'); }
 
   // Pay: code compares the figures (decision 10.1). Only same-unit figures are compared.
-  const claim = p.pay && ctx.parsePay ? ctx.parsePay(p.pay) : null;
+  const claim0 = p.pay && ctx.parsePay ? ctx.parsePay(p.pay) : null;
   const real = f.pay && f.pay.min != null ? f.pay : null;
+  // Dec 12: compare the post's figure in the official unit (a clause in that unit, or a total over a stated
+  // duration converted); a figure in another unit is never compared (Df8MGLvpeDE "$73,000 in four months").
+  const claim = claim0 && real && ctx.payInUnit ? ctx.payInUnit(claim0, real.unit) || claim0 : claim0;
   if (claim && real && claim.max && sameUnit(claim.unit, real.unit) && (claim.unit || real.unit)) {
     checks++;
     const c = toUsd(claim.max, claim.currency || real.currency);
