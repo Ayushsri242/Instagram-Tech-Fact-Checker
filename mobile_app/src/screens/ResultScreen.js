@@ -12,6 +12,7 @@ import {
 import { colors } from '../theme/colors';
 import { getReelById, markResultSeen } from '../services/storage';
 import ReportCard from '../components/ReportCard';
+import OfficialCheck from '../components/OfficialCheck';
 import { canRetry } from '../services/errors';
 import { askToolQuestion } from '../services/api';
 import { trace } from '../services/trace';
@@ -196,6 +197,8 @@ export default function ResultScreen({ route, navigation }) {
             the report - tools with repos, install commands, verified badges,
             gotchas and sources - was never on screen at all, because only
             ReportCard draws `reel.report` and this screen never imported it. */}
+        {/* Dec 12: the card check (official pages, question by question). Computed since Nov 28, never shown. */}
+        {reel.card ? <OfficialCheck card={reel.card} /> : null}
         {reel.report ? (
           <ReportCard
             report={reel.report}

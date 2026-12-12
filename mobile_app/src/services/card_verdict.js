@@ -156,6 +156,23 @@ const AGE_ONLY = /years? old|years? of age|age of majority/i; // age lines belon
 const OPTIONAL_PAID = /\bpaid (?:[\w-]+ ){0,2}(?:courses?|plans?|tiers?|versions?|options?|add-?ons?|certificat\w*|exams?)\b|\bpremium\b|\bupgrade\b|\boptional\b|\bsome (?:courses?|plans?|programs?)\b[^.]{0,30}\b(?:cost|paid|fee)/i;
 const SAYS_FREE_JOIN = /free|no fee|zero commission|commission[- ]free|no commission|not (?:a )?single rupee/i;
 
+// A written date with a year ("November 16th, 2026", "16 Nov 2026", "2026-11-16") earlier than today, or null.
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+export const pastDeadline = (texts, now = Date.now()) => {
+  for (const t of texts || []) {
+    const s = String(t || '');
+    let m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d\d)\b/i);
+    let y, mo, d;
+    if (m) { mo = MONTHS.indexOf(m[1].toLowerCase()); d = +m[2]; y = +m[3]; }
+    else if ((m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(20\d\d)\b/i))) { d = +m[1]; mo = MONTHS.indexOf(m[2].toLowerCase()); y = +m[3]; }
+    else if ((m = s.match(/\b(20\d\d)-(\d\d)-(\d\d)\b/))) { y = +m[1]; mo = +m[2] - 1; d = +m[3]; }
+    // The first text that HAS a dated deadline decides (an official "until 31 December 2026" overrides the post's
+    // older "30 November 2026": Embarko extended it).
+    if (y && mo >= 0 && d >= 1 && d <= 31) return Date.UTC(y, mo, d, 23, 59) < now ? m[0] : null;
+  }
+  return null;
+};
+
 export const oppItemVerdict = (reader, f, ctx = {}) => {
   const p = (reader && reader.promises) || {};
   const out = [];
@@ -169,7 +186,10 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   // Dec 12: compare the post's figure in the official unit (a clause in that unit, or a total over a stated
   // duration converted); a figure in another unit is never compared (Df8MGLvpeDE "$73,000 in four months").
   const claim = claim0 && real && ctx.payInUnit ? ctx.payInUnit(claim0, real.unit) || claim0 : claim0;
-  if (claim && real && claim.max && sameUnit(claim.unit, real.unit) && (claim.unit || real.unit)) {
+  // Dec 12 (phone test): two figures without a period are compared when the OFFICIAL line says it is one amount
+  // (Outreachy "$7,000 USD total internship stipend" vs post "up to $7000" was never compared).
+  const oneAmount = real && !real.unit && /\btotal\b|stipend|\bgrant\b|\baward\b|\bprize\b|lump[- ]sum|one[- ]time/i.test(String(f.pay.quote || f.pay.value || ''));
+  if (claim && real && claim.max && sameUnit(claim.unit, real.unit) && (claim.unit || real.unit || oneAmount)) {
     checks++;
     const c = toUsd(claim.max, claim.currency || real.currency);
     const top = toUsd(real.max, real.currency);
@@ -258,6 +278,11 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   }
 
   const open = f.open_now && f.open_now.value;
+  // Dec 12 (phone test): a deadline WITH a year that is already past (official quote first, else the post's own
+  // words; never the model's value, which guessed "2026" for "until March 7") -> PARTIALLY_TRUE: the post may have
+  // been true when made, but the viewer can no longer apply. Skipped when the official page says it is open now.
+  const passed = open === 'open' ? null : pastDeadline([f.deadline && f.deadline.quote, p.deadline], ctx.now);
+  if (passed) { checks++; add('deadline', 'PARTIALLY_TRUE', `the deadline (${passed}) has passed - applications are likely closed`); }
   // Closed is the opposite for a post about THIS opportunity; in a list it is one platform off (rubric).
   if (open === 'closed') { checks++; add('open_now', ctx.isList ? 'PARTIALLY_TRUE' : 'MISLEADING', ctx.isList ? 'not accepting applications right now' : 'the program is closed'); }
   else if (open === 'waitlist') { checks++; add('open_now', 'PARTIALLY_TRUE', 'waitlist only'); }

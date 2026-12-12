@@ -61,6 +61,10 @@ const KIND = {
 };
 const FIELDS = Object.keys(KIND);
 const PAY_WORDS = /\bearn\w*|\bpay(?!out)\w*|\bpaid\b|incentive|reward|stipend|compensat\w*|salary|wage/i;
+const LINK_TEXT = /https?:\/\/|www\.|\.(?:com|org|net|in|io|co|edu|gov)\/[\w-]/i;
+// A sentence with its link text removed (URLs, "site.com/path-words").
+const plainText = (s) => String(s || '').replace(/\S*(?:https?:\/\/|www\.)\S*/gi, ' ').replace(/\S*\.(?:com|org|net|in|io|co|edu|gov)\/\S*/gi, ' ');
+const ELIGIBLE_WORD = /eligib|open to|\bapply\b|applicants?|applications?|countr|resid|located|citizen|national|worldwide|anywhere|international|authori[sz]ation|must|only|from any|based in|accept|welcome|living/i;
 const COUNTRY_WORDS = /india|worldwide|global|any country|all countries|anywhere|countr|international|united states|\bus\b|\buk\b|canada|resident|located|work authori[sz]ation/i;
 // User content (forums, community threads) is a review, never an official fact (Zazzle forum post).
 const USER_PAGE = /community\.|forum|\/t\/|\/discuss|\/questions?\/|reddit\.com|quora\.com/i;
@@ -146,12 +150,22 @@ const passagesFor = (text, k = 4) => {
     .sort((a, b) => b.n - a.n || a.i - b.i).slice(0, k).sort((a, b) => a.i - b.i).map((x) => x.c);
 };
 
+// The poster's handle and a site's name match exactly (letters and digits only, as sources.js officialSpec does).
+const flatName = (s) => String(s || '').toLowerCase().replace(/^@/, '').replace(/\.[a-z]{2,8}$/i, '').replace(/[^a-z0-9]/g, '');
+export const posterSite = (dom, author) => {
+  const who = flatName(author);
+  const h = host(dom).split('.').slice(-2)[0] || '';
+  return who.length >= 4 && flatName(h) === who;
+};
 const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, exists: NF, red_flags: 'not_checked' };
   for (const f of FIELDS) out[f] = { value: NF };
   item = { ...item, domain: cleanSlot(item.domain), listing: cleanSlot(item.listing) };
   ctx.oppPage = null;
   let dom = host(item.domain);
+  // Dec 12 (phone test): the poster's own site is never the opportunity's (sources.js officialSpec rule, Dec 9):
+  // @opportunitiesradar's JSPS reel got opportunitiesradar.com as "official site found".
+  if (posterSite(dom, ctx.author)) { out.poster_site = dom; dom = ''; }
   // A domain the reader made up from the name ("scnibie.com") that does not load is dropped,
   // so the name search below runs instead.
   if (dom) {
@@ -215,6 +229,7 @@ const resolveItem = async (item, ctx) => {
     const f = await findByClues(item, ctx.ocr, ctx.search, ctx.itemNames);
     if (f) { dom = f.host; out.identified_from_screen = f.hits.slice(0, 4); }
   }
+  if (posterSite(dom, ctx.author)) { out.poster_site = dom; dom = ''; }
   const sources = [];
   const searched = dom && dom !== host(item.domain);
   if (dom && dom.includes('.')) {
@@ -628,7 +643,9 @@ const codeFields = (r) => {
   if (no) setWho(no.quote.slice(0, 80), no, 'no');
   else if (world && worldOk(world.quote)) setWho('worldwide', world, 'yes');
   // India named in a testimonial ('a creator in Germany India') or a country dropdown is not eligibility.
-  else if (india && /eligib|join|apply|participa|resident|located|open to|available in/i.test(india.quote) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) setWho('India', india, 'yes');
+  // Dec 12 (phone test): words inside link text do not count ("...adalat-ai-joins-y-combinator), a privacy-first AI
+  // system for India's courts" gave Mozilla "open to India" through "joins").
+  else if (india && plainText(india.quote).match(/india/i) && /eligib|join|apply|participa|resident|located|open to|available in/i.test(plainText(india.quote)) && !MARKETING.test(india.quote) && !/select country/i.test(india.quote)) setWho('India', india, 'yes');
 
   // Requirements from the listing page when there is one (it describes THIS job), else worker pages.
   const reqSrc = r.listing || src.some((x) => x.listing)
@@ -651,10 +668,10 @@ const codeFields = (r) => {
 
 const SYS = 'You read official platform pages precisely. Output strictly valid JSON.';
 
-export const fillOppCard = async (card, { ask, search, postText = '', fetched = [] } = {}) => {
+export const fillOppCard = async (card, { ask, search, postText = '', fetched = [], author = '' } = {}) => {
   const items = (card && card.items) || [];
   // About 4 searches per item (site, listing, 2 official pages); no fixed cap on the list.
-  const ctx = { search, fetched, searches: 0, type: card && card.type, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(12, items.length * 7) };
+  const ctx = { search, fetched, author, searches: 0, type: card && card.type, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(12, items.length * 7) };
   const resolved = [];
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
@@ -700,7 +717,11 @@ export const fillOppCard = async (card, { ask, search, postText = '', fetched = 
           if (!backsValue(f, String(v.value), v.quote) && !(headingBefore.has(v.quote) && backsValue(f, String(v.value), headingBefore.get(v.quote) + ' ' + v.quote))) continue;
           const field = { value: String(v.value), source: src, quote: v.quote };
           // India needs a quote about countries; "Applications are rolling" is not one (Anthropic Fellows).
-          if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) && COUNTRY_WORDS.test(String(v.quote)) ? v.india : NF;
+          // Dec 12 (phone test): a who_can_join quote that is link text ("...ndbench.com/news/...adalat-ai-joins...")
+          // is not an eligibility rule (Mozilla got "open to India" from it), and India needs an eligibility word
+          // next to the country, not just a country name.
+          if (f === 'who_can_join' && LINK_TEXT.test(String(v.quote))) continue;
+          if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) && COUNTRY_WORDS.test(String(v.quote)) && ELIGIBLE_WORD.test(String(v.quote)) ? v.india : NF;
           // A "yes" without India in the quote needs an eligibility sentence, not marketing.
           if (f === 'who_can_join' && field.india === 'yes' && !/\bindia/i.test(String(v.quote)) && !worldOk(v.quote)) field.india = NF;
           if ((f === 'pay' || f === 'cost_to_join') && CLIENT_SIDE.test(String(v.quote))) continue;
