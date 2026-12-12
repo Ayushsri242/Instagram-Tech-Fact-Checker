@@ -12,7 +12,7 @@ const BACKS = {
   'cost:free': /\bfree\b|no cost|\$0\b|at no charge|without (?:paying|charge)|costs? nothing|no (?:api )?keys? (?:needed|required)|needs? no (?:api )?keys?|without an api key/i,
   'cost_to_join:free': /\bfree\b|no (?:application |registration |joining |sign-?up |system access |membership )?(?:fees?|cost|charge)|\$0\b|never (?:ask you to )?(?:charge|pay)|(?:don'?t|do not|never) charge/i,
   'promise_catch:none': /\bfree\b|no (?:limit|cost|credit|charge|fee)|unlimited|included|at no/i,
-  who_can_join: /countr|worldwide|global|anyone|anywhere|india|resid|\bage\b|\d{2}\s?\+|eligib|located|citizens?|students?|graduates?|open to|must be|at least|only available to|native|speakers?/i,
+  who_can_join: /countr|worldwide|global|anyone|anywhere|india|resid|\bage\b|\d{2}\s?\+|eligib|located|citizens?|students?|graduates?|open to|must be|at least|only available to|native|speakers?|who (?:should|can) apply|who is eligible|you must|must have\b|qualif/i, // Dec 12 (O2): eligibility headings
   pays_in: /paypal|bank|payoneer|wise|upi|cash|gift ?cards?|points|coins|vouchers?|direct deposit|transfer|check|cheque|crypto|usdt|stipend|salary/i,
 };
 

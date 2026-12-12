@@ -54,7 +54,7 @@ const KIND = {
   open_now: /open|clos|waitlist|wait list|hiring|apply|application|position|join|ended|full|paus|accepting|available|sign ?up|get started|register|create (?:an|your) account|start earning/i,
   pay: /\d/,
   pays_in: /cash|paypal|point|gift|card|voucher|coin|reward|product|bank|payment|paid|money|usd|\$|₹|€|£/i,
-  who_can_join: /countr|india|worldwide|global|anywhere|age|\b1[68]\b|years|resident|located|eligib|united states|\bus\b|\buk\b|canada|anyone|native|speak|fluent|citizen/i,
+  who_can_join: /countr|india|worldwide|global|anywhere|age|\b1[68]\b|years|resident|located|eligib|united states|\bus\b|\buk\b|canada|anyone|native|speak|fluent|citizen|who (?:should|can) apply|who is eligible|you must|must (?:have|be)\b|qualif|open to/i, // Dec 12 (O2): eligibility phrasings (Claude OSS "Who should apply", Fellows "you must have work authorization")
   cost_to_join: /free|fee|cost|charge|pay|₹|\$|registration|no cost/i,
   payout: /paypal|payoneer|bank|upi|wire|transfer|minimum|withdraw|payout|payment|threshold|gift card/i,
   deadline: /\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i,
@@ -269,6 +269,12 @@ const resolveItem = async (item, ctx) => {
   if (prog.length) {
     const notOwn = dom && !nameInHost(dom, item.name) && !isJobBoard(dom);
     if (notOwn) sources.length = 0;
+    // Dec 12 (O2): the top program page is read in full once - search rows stop at ~2,500 characters, before
+    // the eligibility / location lines (Fellows "located in US, UK or Canada" at ~7,900 of 13,900).
+    if (prog[0].text.length < 6000) {
+      const full = await readPage(prog[0].url, 10000).catch(() => null);
+      if (full && !/Target URL returned error \d+/i.test(full) && full.length > prog[0].text.length) { prog[0].text = full; out.program_read = true; }
+    }
     sources.unshift(...prog.map((p) => ({ ...p, program: true })));
     out.program_pages = prog.map((p) => p.url);
     if (notOwn || out.official_link === NF || /^https?:\/\/[^/]+\/?$/.test(out.official_link)) { out.official_link = prog[0].url; out.exists = 'yes'; }
@@ -437,8 +443,8 @@ export const registerSummary = (o) => {
 // Passage words per field: each field gets its own best chunks from ALL of an item's pages,
 // so the front page cannot take every seat (Nov 28: UserTesting's payment FAQ was cut off).
 const PICK = {
-  pay: /\$\s?\d|₹\s?\d|€\s?\d|£\s?\d|\d+\s?(?:usd|inr|dollars?|rupees)|per (?:hour|task|test|study|minute|session)|\/\s?h(?:ou)?r|earn|compensation|incentive|rate/gi,
-  who_can_join: /countr|india|eligib|located|resident|\bage\b|\b18\b|worldwide|anywhere|requirement|native|fluent/gi,
+  pay: /\$\s?\d|₹\s?\d|€\s?\d|£\s?\d|\d+\s?(?:usd|inr|dollars?|rupees)|per (?:hour|task|test|study|minute|session)|\/\s?h(?:ou)?r|\bearn(?:s|ed|ings?)?\b|compensation|incentive|\brates?\b|stipend|salary|salaries|\bwages?\b/gi, // Dec 12 (O2): word edges ("learning", "generate" outscored the stipend line on full pages)
+  who_can_join: /countr|india|eligib|located|resident|\bage\b|\b18\b|worldwide|anywhere|requirement|native|fluent|who (?:should|can) apply|who is eligible|you must|must (?:have|be)\b|qualif|open to/gi,
   payout: /paypal|payoneer|bank|withdraw|minimum|payout|threshold|transfer|\bupi\b|gift card/gi,
   pays_in: /cash|paypal|points?|gift|reward|voucher|coins?|paid in/gi,
   open_now: /hiring|apply|application|open|closed|waitlist|accepting|join now|sign up/gi,
@@ -507,11 +513,23 @@ const pack = (items) => items.map((it, n) => {
 }).join('\n\n');
 
 // A quote may join fragments with "..." (the model does): every fragment must be on the same page.
-const quoteSource = (r, quote, re) => {
-  if (!re.test(String(quote || ''))) return null;
+// Dec 12 (O2): a criterion listed under an eligibility heading ("Who should apply: ... 500 or more dependent repos")
+// counts for who_can_join when the heading is in the 300 characters before the quote on the same page.
+const HEADING_FIELDS = new Set(['who_can_join']);
+const headingBefore = new Map(); // quote -> the page text before it, when only its heading carried the topic
+const quoteSource = (r, quote, re, field = null) => {
+  const own = re.test(String(quote || ''));
+  if (!own && !HEADING_FIELDS.has(field)) return null;
   const parts = String(quote).split(/\.{3}|…/).map(norm).filter((x) => x.length >= 4);
   if (!parts.length) return null;
-  const s = r.sources.find((x) => { const t = norm(x.text); return parts.every((q) => t.includes(q)); });
+  const s = r.sources.find((x) => {
+    const t = norm(x.text);
+    if (!parts.every((q) => t.includes(q))) return false;
+    if (own) return true;
+    const i = t.indexOf(parts[0]);
+    return re.test(t.slice(Math.max(0, i - 300), i));
+  });
+  if (s && HEADING_FIELDS.has(field)) headingBefore.set(quote, (() => { const t = norm(s.text); const i = t.indexOf(parts[0]); return t.slice(Math.max(0, i - 300), i); })());
   return s ? s.url : null;
 };
 
@@ -674,12 +692,12 @@ export const fillOppCard = async (card, { ask, search, postText = '', fetched = 
           if (!v.value || v.value === NF) continue;
           const needsListing = r.listing && ['pay', 'open_now', 'who_can_join', 'deadline'].includes(f);
           const evidence = needsListing ? { sources: r.sources.filter((s) => s.listing) } : r;
-          const src = quoteSource(evidence, v.quote, KIND[f]);
+          const src = quoteSource(evidence, v.quote, KIND[f], f);
           if (!src) continue;
           // Dec 9: KIND only checks the topic; the quote must carry the VALUE ("open" needs a status line, not
           // "Sign up today"; "free" to join needs no-fee words; valueEvidence.js). Offline on graded model values:
           // train 59% -> 72% grounded, dev (held out) 57% -> 66%; dropped 32 wrong + 5 right (right -> not_found).
-          if (!backsValue(f, String(v.value), v.quote)) continue;
+          if (!backsValue(f, String(v.value), v.quote) && !(headingBefore.has(v.quote) && backsValue(f, String(v.value), headingBefore.get(v.quote) + ' ' + v.quote))) continue;
           const field = { value: String(v.value), source: src, quote: v.quote };
           // India needs a quote about countries; "Applications are rolling" is not one (Anthropic Fellows).
           if (f === 'who_can_join') field.india = ['yes', 'no', 'limited'].includes(v.india) && COUNTRY_WORDS.test(String(v.quote)) ? v.india : NF;

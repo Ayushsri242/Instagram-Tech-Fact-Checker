@@ -350,9 +350,14 @@ export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], cat
   // Dec 12 (OPPORTUNITY_PLAN O4): an opportunity/gig card's own TRUE does not cover a key promise (pay, who can
   // join, cost to join) the official pages never answered: not confirmed = at most PARTIALLY_TRUE, never worse.
   // Tool cards not included (saved runs: ~10 tool reels would change, labels weak). Dgsw1kEt__U: free + open
-  // confirmed, "who can join" (5,000+ star maintainers) not -> was TRUE.
+  // confirmed, "who can join" (strict maintainer criteria) not -> was TRUE.
   const keyGap = unchecked.filter((u) => /: (?:pay|who_can_join|cost_to_join)$/.test(u));
   if (v === 'TRUE' && card === 'TRUE' && ['opportunity', 'gig', 'gig_list'].includes(cardType) && keyGap.length) set('promise-unconfirmed', 'PARTIALLY_TRUE', 'official pages do not confirm: ' + keyGap.join('; '));
+  // Dec 12 (O2 replay): the card checks only its own questions; when the claim check found a problem in the post's
+  // OTHER claims, an opportunity/gig card's TRUE is not a clean TRUE (DgK7-9vBXEw: free courses confirmed, the
+  // "free certificate" is a $125 exam, labelled MISLEADING, came out TRUE). Saved runs: only DgK7 changes. Tools not
+  // included (~12 tool reels, mostly unlabelled).
+  if (v === 'TRUE' && card === 'TRUE' && ['opportunity', 'gig', 'gig_list'].includes(cardType) && ['PARTIALLY_TRUE', 'HYPE', 'MISLEADING'].includes(oldV)) set('other-claims', 'PARTIALLY_TRUE', `card questions confirmed, other claims not (claim check: ${oldV})`);
   const head = v === 'TRUE' ? unconfirmedHeadline(checks) : null;
   if (head) set('headline', 'PARTIALLY_TRUE', 'main claim could not be confirmed: ' + head);
   if (v === 'TRUE' && catches && catches.length) set('catch', 'PARTIALLY_TRUE', catches.map((c) => c.catch).join('; '));
