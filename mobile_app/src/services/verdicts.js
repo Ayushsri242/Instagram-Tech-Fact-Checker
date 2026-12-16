@@ -14,6 +14,17 @@ const VERDICT_STYLE = {
 export const verdictLabel = (v) => (VERDICT_STYLE[v] || [String(v || 'Unknown').replace(/_/g, ' ')])[0];
 export const verdictColor = (v) => (VERDICT_STYLE[v] || [null, '#64748B'])[1];
 
+// The verdict the user sees (Dec 16): the Official check's when the run has one, else the full check's.
+// Official was right on 21 of 41 exam reels, the full check on 12. result.verdict itself is unchanged:
+// it is what the run log and the replay scores call the old verdict.
+export const shownVerdict = (r) => {
+  const c = r && r.card;
+  return c && c.verdict !== 'ERROR' && c.hybrid && VERDICT_STYLE[c.hybrid] ? c.hybrid : r && r.verdict;
+};
+// The report for ReportCard. The confidence number was computed for the old verdict, so it goes when they differ.
+export const shownReport = (r) => (r && r.report && shownVerdict(r) !== r.verdict
+  ? { ...r.report, verdict: shownVerdict(r), confidence: null } : r && r.report);
+
 // When a check was saved. savedAt is set from Oct 13; failed checks before
 // that carry createdAt. Anything older has no time at all (null).
 export const savedTime = (r) => {

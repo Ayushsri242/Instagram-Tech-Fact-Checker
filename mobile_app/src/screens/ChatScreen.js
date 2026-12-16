@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { colors } from '../theme/colors';
 import ReportCard from '../components/ReportCard';
+import { shownReport } from '../services/verdicts';
 import { chatWithAiApi, analyzeReelApi, askToolQuestion } from '../services/api';
 import { getChatHistory, saveChatMessage, saveReelResult } from '../services/storage';
 import { beginAnalysis, finishAnalysis, failAnalysis } from '../services/jobNotify';
@@ -138,7 +139,7 @@ export default function ChatScreen({ route, navigation }) {
           id: newId(),
           sender: 'assistant',
           kind: 'report',
-          report: result.report || null,
+          report: shownReport(result) || null,
           techName: result.techName || '',
           // Plain-text fallback for old saved reels and for the chat context.
           text: result.factualReality || result.summaryMarkdown || 'Analyzed successfully.',

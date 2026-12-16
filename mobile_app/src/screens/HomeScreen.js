@@ -18,7 +18,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { colors } from '../theme/colors';
 import HomeTour from '../components/HomeTour';
 import { getApiLimits, getOfflineMode, getUnseenResults, getAllReels } from '../services/storage';
-import { verdictLabel, verdictColor, savedTime, timeAgo } from '../services/verdicts';
+import { verdictLabel, verdictColor, shownVerdict, savedTime, timeAgo } from '../services/verdicts';
 import { describeLimits } from '../services/api';
 import { getJobState, subscribeJob, JOB_STAGES, setLastFailure } from '../services/jobState';
 import { subscribeUpdateProgress } from '../services/updater';
@@ -275,11 +275,11 @@ export default function HomeScreen({ navigation }) {
           ) : (
             recent.map((r) => (
               <TouchableOpacity key={r.reelId} style={styles.recentRow} onPress={() => navigation.navigate('Result', { reel: r })}>
-                <View style={[styles.verdictDot, { backgroundColor: verdictColor(r.verdict) }]} />
+                <View style={[styles.verdictDot, { backgroundColor: verdictColor(shownVerdict(r)) }]} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.recentTitle} numberOfLines={1}>{r.techName || r.title || 'Reel'}</Text>
                   <Text style={styles.recentMeta}>
-                    {verdictLabel(r.verdict)}{savedTime(r) ? '  ·  ' + timeAgo(savedTime(r)) : ''}
+                    {verdictLabel(shownVerdict(r))}{savedTime(r) ? '  ·  ' + timeAgo(savedTime(r)) : ''}
                   </Text>
                 </View>
                 {unseen.some((u) => u.reelId === r.reelId) && (

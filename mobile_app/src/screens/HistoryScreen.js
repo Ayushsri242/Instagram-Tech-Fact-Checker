@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { colors } from '../theme/colors';
 import { getAllReels, deleteReelById } from '../services/storage';
-import { verdictLabel, verdictColor, savedTime, dayLabel, whenText } from '../services/verdicts';
+import { verdictLabel, verdictColor, shownVerdict, savedTime, dayLabel, whenText } from '../services/verdicts';
 
 // Newest first, under "Today", "Yesterday", "Oct 11"... (Oct 13: History had no
 // times at all). Checks saved before times were recorded go under "Earlier".
@@ -66,11 +66,11 @@ export default function HistoryScreen({ navigation }) {
               style={styles.card}
               onPress={() => navigation.navigate('Result', { reel: item })}
             >
-              <View style={[styles.verdictDot, { backgroundColor: verdictColor(item.verdict) }]} />
+              <View style={[styles.verdictDot, { backgroundColor: verdictColor(shownVerdict(item)) }]} />
               <View style={styles.cardInfo}>
                 <Text style={styles.cardTitle} numberOfLines={1}>{item.techName || item.title}</Text>
                 <Text style={styles.cardMeta}>
-                  {verdictLabel(item.verdict)}{savedTime(item) ? '  ·  ' + whenText(savedTime(item)) : ''}
+                  {verdictLabel(shownVerdict(item))}{savedTime(item) ? '  ·  ' + whenText(savedTime(item)) : ''}
                 </Text>
               </View>
 

@@ -2,6 +2,7 @@ import { NativeModules, AppState } from 'react-native';
 import { addUnseenResult, saveReelResult } from './storage';
 import { friendlyError, canRetry } from './errors';
 import { trace } from './trace';
+import { shownVerdict } from './verdicts';
 import { jobStarted, jobEnded, setLastFailure } from './jobState';
 
 // Notifications for an analysis, shared by the paste flow and doomscroll mode.
@@ -60,7 +61,7 @@ export const finishAnalysis = async (result, { alwaysNotify = false } = {}) => {
     ' appState=' + AppState.currentState + ' notify=' + (alwaysNotify || !watching));
   if (alwaysNotify || !watching) {
     await addUnseenResult(result);
-    const verdict = String(result.verdict || 'UNKNOWN').replace('_', ' ');
+    const verdict = String(shownVerdict(result) || 'UNKNOWN').replace('_', ' ');
     const subject = result.techName && result.techName !== 'Unidentified' ? ' - ' + result.techName : '';
     await call(
       'showNotificationWithLink',

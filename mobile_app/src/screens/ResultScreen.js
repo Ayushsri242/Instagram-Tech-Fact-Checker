@@ -16,6 +16,7 @@ import OfficialCheck from '../components/OfficialCheck';
 import { canRetry } from '../services/errors';
 import { askToolQuestion } from '../services/api';
 import { trace } from '../services/trace';
+import { shownVerdict, shownReport } from '../services/verdicts';
 
 export default function ResultScreen({ route, navigation }) {
   const [reel, setReel] = useState(route?.params?.reel || null);
@@ -81,7 +82,9 @@ export default function ResultScreen({ route, navigation }) {
     }
   };
 
-  const badgeColor = getBadgeColor(reel?.verdict);
+  const verdict = shownVerdict(reel);
+  const confidence = verdict === reel.verdict ? reel.confidenceScore : null;
+  const badgeColor = getBadgeColor(verdict);
 
   // The post this report is about, so the user can watch it again. The share
   // tracking query (?stkn=..., ?igsh=...) is dropped; the post path is enough.
@@ -94,8 +97,8 @@ export default function ResultScreen({ route, navigation }) {
     const lines = [];
     const add = (s) => lines.push(s);
     add('Fact check: ' + (reel.techName || reel.title || 'Instagram post'));
-    add('Verdict: ' + String(reel.verdict || 'UNKNOWN').replace(/_/g, ' ') +
-      (reel.confidenceScore ? ' (' + reel.confidenceScore + '% confidence)' : ''));
+    add('Verdict: ' + String(verdict || 'UNKNOWN').replace(/_/g, ' ') +
+      (confidence ? ' (' + confidence + '% confidence)' : ''));
     if (postLink) add('Post: ' + postLink);
     const summary = r.factualReality || reel.factualReality || reel.summaryMarkdown;
     if (summary) { add(''); add(summary); }
@@ -140,13 +143,13 @@ export default function ResultScreen({ route, navigation }) {
           <View style={styles.badgeRow}>
             <View style={[styles.badge, { borderColor: badgeColor, backgroundColor: badgeColor + '20' }]}>
               <Text style={[styles.badgeText, { color: badgeColor }]}>
-                VERDICT: {reel.verdict || 'UNKNOWN'}
+                VERDICT: {verdict || 'UNKNOWN'}
               </Text>
             </View>
-            {!!reel.confidenceScore && (
+            {!!confidence && (
               <View style={[styles.badge, { borderColor: colors.accentBlue, backgroundColor: colors.accentBlue + '20', marginLeft: 10 }]}>
                 <Text style={[styles.badgeText, { color: colors.accentBlue }]}>
-                  🎯 {reel.confidenceScore}% Sure
+                  🎯 {confidence}% Sure
                 </Text>
               </View>
             )}
@@ -209,7 +212,7 @@ export default function ResultScreen({ route, navigation }) {
         {reel.card ? <OfficialCheck card={reel.card} /> : null}
         {reel.report ? (
           <ReportCard
-            report={reel.report}
+            report={shownReport(reel)}
             compact
             techName={reel.techName || reel.title}
             onAskTool={(tool) => navigation.navigate('Chat', { reel, initialQuery: askToolQuestion(tool) })}

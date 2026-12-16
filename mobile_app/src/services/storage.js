@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
+import { shownVerdict } from './verdicts';
 
 const STORAGE_KEYS = {
   REELS: '@tech_fact_checker_reels',
@@ -129,7 +130,7 @@ export const addUnseenResult = async (result) => {
     list.unshift({
       reelId: result.reelId,
       techName: result.techName || 'Fact check',
-      verdict: result.verdict || 'UNKNOWN',
+      verdict: shownVerdict(result) || 'UNKNOWN',
       finishedAt: Date.now(),
     });
     await AsyncStorage.setItem(UNSEEN_RESULTS_KEY, JSON.stringify(list.slice(0, UNSEEN_MAX)));

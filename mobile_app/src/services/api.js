@@ -4,6 +4,7 @@ import { getGroqApiKey, loadExaKeyIntoNative, getGithubToken } from './secrets';
 import { getOfflineMode, saveApiLimits, getApiLimits } from './storage';
 import { runVerifiers, fillMissingPageText, readPage, setGithubToken } from './verifiers';
 import { logRun } from './runlog';
+import { shownVerdict } from './verdicts';
 import { markRun, clearRun } from './crashLog';
 import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
@@ -4100,7 +4101,7 @@ export const chatWithAiApi = async (reel, userMessage, conversation = [], onSear
     (e) => '- ' + String(e.title || '').slice(0, 80) + ' :: ' + (e.url || '')
   ).join('\n');
   const verdictLine = [
-    reel.verdict ? 'Verdict: ' + reel.verdict : '',
+    reel.verdict ? 'Verdict: ' + shownVerdict(reel) : '',
     (reel.report && reel.report.factualReality) || reel.factualReality || '',
   ].filter(Boolean).join(' - ');
   // What the post contains, without sending all of it. A 13-slide carousel's
