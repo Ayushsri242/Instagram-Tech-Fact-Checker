@@ -4,6 +4,7 @@ import { getGroqApiKey, loadExaKeyIntoNative, getGithubToken } from './secrets';
 import { getOfflineMode, saveApiLimits, getApiLimits } from './storage';
 import { runVerifiers, fillMissingPageText, readPage, setGithubToken } from './verifiers';
 import { logRun } from './runlog';
+import { markRun, clearRun } from './crashLog';
 import { trace, shortRef } from './trace';
 import { jobStage, setJobNote, getJobState } from './jobState';
 import { fillToolCard } from './card';
@@ -3332,6 +3333,8 @@ export const analyzeReelApi = async (url) => {
   const runStartedAt = Date.now();
   resetModelsUsed();
   resetRunTokens();
+  let seen = {}; // what was read of the post, for the failure row
+  markRun(url, runStartedAt, 'reading the reel');
   try {
   if (!TechFactChecker) throw new Error('Native mobile module is unavailable. Rebuild the Android dev app.');
   const offline = await getOfflineMode();
@@ -3352,7 +3355,7 @@ export const analyzeReelApi = async (url) => {
   // what had changed, because nothing measured the stages.
   const stage = {};
   let mark = startedAt;
-  const lap = (name) => { stage[name] = Date.now() - mark; mark = Date.now(); };
+  const lap = (name) => { stage[name] = Date.now() - mark; mark = Date.now(); markRun(url, runStartedAt, 'after ' + name); };
   trace('pipeline start ' + shortRef(url));
   // Nov 22: the Exa key was handed to native search only when the app screen
   // opened; bubble checks run headless after Android restarts the process, so
@@ -3360,6 +3363,7 @@ export const analyzeReelApi = async (url) => {
   await loadExaKeyIntoNative().catch(() => {});
   setGithubToken(await getGithubToken().catch(() => ''));
   const media = await TechFactChecker.analyzeAndVerify(url, false, apiKey);
+  seen = media;
   lap('native');
   jobStage(1);
   trace('pipeline native done ' + shortRef(url) + ' in ' + stage.native + 'ms, reelId=' + media.reelId);
@@ -3993,6 +3997,11 @@ export const analyzeReelApi = async (url) => {
       timestamp: new Date().toISOString(),
       shortcode: (String(url).match(/(?:reel|p)\/([A-Za-z0-9_-]+)/) || [])[1] || url,
       url: String(url),
+      verdict: 'ERROR',
+      transcript: seen.rawTranscript,
+      ocrText: seen.ocrText,
+      caption: seen.caption,
+      author: seen.author,
       // Dec 16: with the top of the stack - "undefined is not a function" alone does not say where.
       error: (e.message || String(e)) + (e && e.stack ? ' | ' + String(e.stack).split('\n').slice(0, 8).join(' < ').replace(/\s+/g, ' ').slice(0, 900) : ''),
       durationMs: Date.now() - runStartedAt,
@@ -4000,6 +4009,8 @@ export const analyzeReelApi = async (url) => {
       tokens: describeRunTokens(),
     }).catch(() => {});
     throw e;
+  } finally {
+    clearRun(url);
   }
 };
 

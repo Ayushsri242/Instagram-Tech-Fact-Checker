@@ -4,6 +4,7 @@ import { saveReelResult } from './storage';
 import { beginAnalysis, finishAnalysis, failAnalysis, noteQueueGrew, noteQueueWaiting } from './jobNotify';
 import { trace, shortRef } from './trace';
 import { setJobsWaiting, setNextStart } from './jobState';
+import { reportDeadRuns } from './crashLog';
 
 const { TechFactChecker } = NativeModules;
 
@@ -116,6 +117,7 @@ export const waitUntilIdle = async () => {
 export const startBubbleQueue = () => {
   if (started || !TechFactChecker) return;
   started = true;
+  reportDeadRuns();
   DeviceEventEmitter.addListener('ON_REEL_COPIED', onReel);
   takePendingReels();
 };
