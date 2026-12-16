@@ -3852,13 +3852,14 @@ export const analyzeReelApi = async (url) => {
   // Dec 4 (step 3) hype rule, Dec 5 headline step A and catch question: all decided in decideVerdict
   // (card_verdict.js), which records every step in card.decision.
   if (cardResult) {
-    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type };
+    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, modelV: normalized.verdictModel, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type };
     let d = decideVerdict(inputs);
     // Catch question: a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
     // Dec 8: also on PARTIALLY_TRUE, so the user sees the catch (user: "PT with the right catch counts").
     // decideVerdict's catch rule only acts on TRUE, so a PARTIALLY_TRUE verdict is never changed by it.
     // Dec 16: 'old-hype' is a TRUE turned HYPE, so the catch question still runs (a catch makes it PARTIALLY_TRUE).
-    if (d.verdict === 'TRUE' || d.verdict === 'PARTIALLY_TRUE' || d.steps.some((s) => s.rule === 'old-hype')) {
+    // 'false-claim' stays HYPE, but keeps the catch question it had as TRUE / PARTIALLY_TRUE, so the catch is still shown.
+    if (d.verdict === 'TRUE' || d.verdict === 'PARTIALLY_TRUE' || d.steps.some((s) => s.rule === 'old-hype' || (s.rule === 'false-claim' && ['TRUE', 'PARTIALLY_TRUE'].includes(s.from)))) {
       const names = [...new Set([...((claimsData.card && claimsData.card.items) || []).map((i) => i.name), claimsData.tech_name, ...subjectTools(claimsData).map((t) => t.name)].filter(Boolean))];
       const fc = await findCatches({ card: claimsData.card, checks: normalized.claimChecks, rows: [...evidence, ...cardLimitRows], names, ask: (m, acc) => askCard(apiKey, m, acc), official }).catch((e) => ({ catches: [], error: String(e.message || e) }));
       cardResult.catchCheck = { calls: fc.calls || 0, found: fc.catches.length, ...(fc.error ? { error: fc.error } : {}) };

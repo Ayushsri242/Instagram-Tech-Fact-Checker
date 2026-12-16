@@ -380,7 +380,7 @@ export const uncheckedPromises = (card) => {
 // trace shows which rule set the verdict (stage audit: 9 of 11 right reels were right by luck,
 // and nothing recorded which rule decided). Same order and rules as before; a card that crashed
 // ('ERROR') now counts as "could not check" instead of becoming the verdict.
-export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null }) => {
+export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null }) => {
   const card = cardV === 'ERROR' ? null : cardV;
   let v = combineVerdicts(card, oldV, blockTrue);
   const steps = [{ rule: OPEN(card) ? 'old-flow' : 'card', to: v, why: `card=${cardV || '-'} old=${oldV || '-'}${blockTrue ? ' (unchecked offer)' : ''}` }];
@@ -409,5 +409,10 @@ export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], cat
   // check's HYPE. Last, so every rule above (the catch too) still wins. Only HYPE over TRUE: keeping the old flow's
   // MISLEADING too, or raising PARTIALLY_TRUE, called honest posts worse on practice.
   if (v === 'TRUE' && card === 'TRUE' && oldV === 'HYPE') set('old-hype', 'HYPE', 'the facts checked are right, but the full check found the post oversells them');
+  // Dec 16: a proven-false main claim was outvoted by the post's true claims, or covered by the card's own questions,
+  // and shown PARTIALLY_TRUE (10 of 24 planted lies). Both signals are needed: without the judge model's own
+  // MISLEADING, 5-6 honest practice reels turned red. HYPE, never MISLEADING. Last, so no rule above softens it.
+  const falseClaim = (checks || []).find((c) => c && c.main && c.status === 'contradicted');
+  if (falseClaim && BAD(modelV) && (OPEN(v) || RANK[v] < RANK.HYPE)) set('false-claim', 'HYPE', 'a main claim is false: ' + falseClaim.claim);
   return { verdict: v, steps };
 };
