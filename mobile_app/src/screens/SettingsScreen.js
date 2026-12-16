@@ -4,7 +4,6 @@ import * as FileSystem from 'expo-file-system';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors } from '../theme/colors';
 import { deleteGroqApiKey, getGroqApiKey, saveGroqApiKey, restoreGroqKeyFromBackup, getExaApiKey, saveExaApiKey, deleteExaApiKey, getGithubToken, saveGithubToken, deleteGithubToken } from '../services/secrets';
-import { isGroqKey } from '../services/api';
 import { readRunLog, readOldRunLog, clearRunLog, RUN_LOG_PATH } from '../services/runlog';
 import { checkForUpdates, currentVersion } from '../services/updater';
 import { getShareLogs, setShareLogs } from '../services/remoteLog';
@@ -12,33 +11,67 @@ import { clearAllHistory } from '../services/storage';
 import { WHATS_NEW } from '../services/whatsNew';
 import WhatsNewModal from '../components/WhatsNewModal';
 
+// Dec 16: a key is checked by asking the service, not by its format (Exa changed its format and valid keys were refused).
+const KEY_CHECKS = {
+  Groq: (key) => ['https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + key } }],
+  Exa: (key) => ['https://api.exa.ai/search', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': key }, body: JSON.stringify({ query: 'exa search', numResults: 1 }) }],
+};
+const checkKey = async (service, key) => {
+  if (/\s/.test(key)) return 'rejected';
+  const [url, options] = KEY_CHECKS[service](key);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const { status } = await fetch(url, { ...options, signal: ctl.signal });
+    if (status >= 200 && status < 300) return 'ok';
+    if (status === 401 || status === 403) return 'rejected';
+    if (status === 402 || status === 429) return 'limited';
+    return 'unknown';
+  } catch (e) {
+    return 'unknown';
+  } finally {
+    clearTimeout(timer);
+  }
+};
+// Asked only when a check got no clear answer: is it the phone's internet, or the service?
+const hasInternet = async () => {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 6000);
+  try {
+    await fetch('https://www.google.com/generate_204', { signal: ctl.signal });
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+// True if the key should be saved; tells the user what happened.
+const shouldSaveKey = async (service, key) => {
+  const r = await checkKey(service, key);
+  if (r === 'ok') { Alert.alert('Key works', service + ' accepted this key. Saved.'); return true; }
+  if (r === 'limited') { Alert.alert('Key saved', service + ' knows this key, but it is out of credits or rate limited right now.'); return true; }
+  if (r === 'rejected') { Alert.alert(service + ' rejected this key', 'Check that you copied the whole key, and that it is a ' + service + ' key.'); return false; }
+  const online = await hasInternet();
+  return new Promise((resolve) => Alert.alert(
+    online ? service + ' is not responding' : 'No internet connection',
+    (online ? 'Your internet is working, but ' + service + ' did not answer properly. It may be down for a bit.' : 'Connect to the internet and try again.') + ' We could not check whether this key is right.',
+    [{ text: 'Cancel', style: 'cancel', onPress: () => resolve(false) }, { text: 'Save anyway', onPress: () => resolve(true) }],
+    { cancelable: true, onDismiss: () => resolve(false) },
+  ));
+};
+
 export default function SettingsScreen({ navigation }) {
   const [groqApiKey, setGroqApiKey] = useState('');
   const [hasGroqApiKey, setHasGroqApiKey] = useState(false);
   const [exaKey, setExaKey] = useState('');
   const [hasExaKey, setHasExaKey] = useState(false);
   useEffect(() => { getExaApiKey().then((k) => { setHasExaKey(Boolean(k)); setExaKey(k || ''); }).catch(() => {}); }, []);
-  // Exa keys are UUIDs (36 chars, 8-4-4-4-12 hex). Save also runs one tiny
-  // search (~$0.007 of the free credit) so a wrong or revoked key shows now,
-  // not as silently worse sources later.
-  const isExaKey = (k) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(k).trim());
   const saveExa = async () => {
     const key = exaKey.trim();
-    if (!key) return;
-    if (!isExaKey(key)) { Alert.alert('Not an Exa key', 'Exa keys look like xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (from dashboard.exa.ai).'); return; }
-    let ok = false;
-    try {
-      const r = await fetch('https://api.exa.ai/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-api-key': key },
-        body: JSON.stringify({ query: 'exa search', numResults: 1 }),
-      });
-      ok = r.ok;
-      if (r.status === 401 || r.status === 403) { Alert.alert('Exa rejected this key', 'Check it on dashboard.exa.ai and paste it again.'); return; }
-    } catch (e) { /* offline: save anyway */ }
+    if (!key || !(await shouldSaveKey('Exa', key))) return;
     await saveExaApiKey(key);
     setHasExaKey(true);
-    Alert.alert('Saved', ok ? 'Key works. Web searches now go through Exa.' : 'Saved, but the key could not be tested (no connection).');
   };
   const removeExa = async () => { await deleteExaApiKey(); setHasExaKey(false); setExaKey(''); };
   // GitHub token (Nov 25): optional; 5,000 GitHub lookups an hour instead of 60.
@@ -151,16 +184,11 @@ export default function SettingsScreen({ navigation }) {
       alert('Paste your Groq API key first.');
       return;
     }
-    // One key runs both the analysis and the speech-to-text, and both are Groq.
-    if (!isGroqKey(key)) {
-      alert('That is not a Groq key. Groq keys start with "gsk_" - get one free at console.groq.com/keys.');
-      return;
-    }
+    if (!(await shouldSaveKey('Groq', key))) return;
     try {
       await saveGroqApiKey(key);
       setGroqApiKey('');
       setHasGroqApiKey(true);
-      alert('Groq API key saved on this device.');
     } catch (e) {
       console.error('Failed to save API key', e);
       alert('Could not save the API key.');
@@ -215,7 +243,6 @@ export default function SettingsScreen({ navigation }) {
           />
           <Text style={styles.keyStatus}>
             Status: {hasGroqApiKey ? 'Saved on device · backup in Downloads/Assay' : 'Not saved'}
-            {groqApiKey && !isGroqKey(groqApiKey) ? ' | Not a Groq key' : ''}
           </Text>
 
           <View style={styles.buttonRow}>
@@ -252,7 +279,7 @@ export default function SettingsScreen({ navigation }) {
             autoCorrect={false}
             secureTextEntry
           />
-          <Text style={styles.keyStatus}>Status: {hasExaKey ? 'Saved on device' : 'Not saved'}{exaKey && !isExaKey(exaKey) ? ' | Not an Exa key' : ''}</Text>
+          <Text style={styles.keyStatus}>Status: {hasExaKey ? 'Saved on device' : 'Not saved'}</Text>
           <View style={styles.buttonRow}>
             <TouchableOpacity style={styles.downloadBtn} onPress={saveExa}>
               <Text style={styles.btnText}>Save Key</Text>
