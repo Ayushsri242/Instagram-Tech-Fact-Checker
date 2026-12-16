@@ -496,10 +496,23 @@ const dollarAmounts = (s) => {
   }
   return out;
 };
+// Dec 16: figures are compared in the same unit (Scribie "$0.80/min" vs "$5 to $20 per audio hour" was
+// "supported" because 20 > 0.80). Minutes and hours convert; any other mismatch keeps the model's answer.
+const payUnits = (s) => new Set([...String(s || '').matchAll(/(?:\bper|\/|\ban?|\beach)\s*(?:audio\s+|video\s+)?(minute|min|hour|hr|day|week|month|year|task|word|survey|session|project|post|video)s?\b/gi)]
+  .map((m) => m[1].toLowerCase().replace(/^min$/, 'minute').replace(/^hr$/, 'hour')));
+const PER_HOUR = { minute: 60, hour: 1 };
 export const payGapStatus = (claim, quote) => {
   const a = dollarAmounts(claim), b = dollarAmounts(quote);
   if (!a.length || !b.length) return null;
-  const claimed = Math.max(...a), real = Math.max(...b);
+  let claimed = Math.max(...a), real = Math.max(...b);
+  const ua = payUnits(claim), ub = payUnits(quote);
+  if (ua.size === 1 && ub.size === 1) {
+    const [x] = ua, [y] = ub;
+    if (x !== y) {
+      if (!PER_HOUR[x] || !PER_HOUR[y]) return null;
+      claimed *= PER_HOUR[x]; real *= PER_HOUR[y];
+    }
+  }
   if (real >= claimed * 0.95) return 'supported';
   return claimed / real <= 2 ? 'exaggerated' : 'contradicted';
 };

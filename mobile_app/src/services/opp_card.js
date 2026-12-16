@@ -136,6 +136,13 @@ export const payInUnit = (claim, unit) => {
   const all = claim.parts || [claim];
   const same = all.filter((p) => p.unit && u(p.unit) === u(unit));
   if (same.length) return { ...same[0], max: Math.max(...same.map((p) => p.max)) };
+  // Dec 16: per-minute and per-hour figures convert ("$0.80/min" vs official "$5 to $20 per audio hour" was never compared).
+  const perHour = { minute: 60, hour: 1 };
+  const timed = perHour[u(unit)] ? all.filter((p) => perHour[u(p.unit)]) : [];
+  if (timed.length) {
+    const f = (p) => perHour[u(p.unit)] / perHour[u(unit)];
+    return { ...timed[0], min: Math.min(...timed.map((p) => p.min * f(p))), max: Math.max(...timed.map((p) => p.max * f(p))), unit: u(unit) };
+  }
   const perWeek = { week: 1, month: 52 / 12 }[u(unit)];
   const tot = all.find((p) => p.unit === 'total' && p.weeks > 0);
   return tot && perWeek ? { ...tot, max: (tot.max / tot.weeks) * perWeek, min: (tot.min / tot.weeks) * perWeek, unit: u(unit), fromTotal: true } : null;
