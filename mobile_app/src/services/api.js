@@ -3992,7 +3992,8 @@ export const analyzeReelApi = async (url) => {
       timestamp: new Date().toISOString(),
       shortcode: (String(url).match(/(?:reel|p)\/([A-Za-z0-9_-]+)/) || [])[1] || url,
       url: String(url),
-      error: e.message || String(e),
+      // Dec 16: with the top of the stack - "undefined is not a function" alone does not say where.
+      error: (e.message || String(e)) + (e && e.stack ? ' | ' + String(e.stack).split('\n').slice(0, 8).join(' < ').replace(/\s+/g, ' ').slice(0, 900) : ''),
       durationMs: Date.now() - runStartedAt,
       models: describeModelsUsed(),
       tokens: describeRunTokens(),
