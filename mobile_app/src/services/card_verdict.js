@@ -405,5 +405,9 @@ export const decideVerdict = ({ cardV, oldV, blockTrue = false, checks = [], cat
   const head = v === 'TRUE' ? unconfirmedHeadline(checks) : null;
   if (head) set('headline', 'PARTIALLY_TRUE', 'main claim could not be confirmed: ' + head);
   if (v === 'TRUE' && catches && catches.length) set('catch', 'PARTIALLY_TRUE', catches.map((c) => c.catch).join('; '));
+  // Dec 16: the card asks only its own questions (free, licence, pay ...), so its TRUE does not answer the claim
+  // check's HYPE. Last, so every rule above (the catch too) still wins. Only HYPE over TRUE: keeping the old flow's
+  // MISLEADING too, or raising PARTIALLY_TRUE, called honest posts worse on practice.
+  if (v === 'TRUE' && card === 'TRUE' && oldV === 'HYPE') set('old-hype', 'HYPE', 'the facts checked are right, but the full check found the post oversells them');
   return { verdict: v, steps };
 };
