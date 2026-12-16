@@ -42,6 +42,10 @@ class WebValidator {
         // search health line of the run log, so a backup engine never runs without a reason.
         @Volatile
         var lastExaFailure: String = ""
+        // Dec 16: the failure that started the cooldown, so every run in it reports the real reason
+        // (the app tells the user when it is the Exa limit).
+        @Volatile
+        var exaLastError: String = ""
         @Volatile
         var ddgBlockedUntil: Long = 0L
         @Volatile
@@ -230,10 +234,11 @@ class WebValidator {
             val exa = searchExa(query, maxResults)
             if (exa != null) { lastExaFailure = ""; return SearchOutcome(exa, "exa", false) }
             exaFailedUntil = now + 5 * 60_000L
+            exaLastError = lastExaFailure
             Log.w("WebValidator", "Exa failed (" + lastExaFailure + ") - backup engines for 5 min")
         } else {
             lastExaFailure = if (exaKey.isBlank()) "no Exa key saved"
-                else "cooling down after a failure (" + ((exaFailedUntil - now) / 1000) + "s left)"
+                else exaLastError + " (cooling down, " + ((exaFailedUntil - now) / 1000) + "s left)"
         }
         // Recipe queries may carry Exa filters after " ||exa:"; other engines get plain text.
         // Nov 29: a domain filter becomes "site:" so DuckDuckGo / Bing still search the platform's

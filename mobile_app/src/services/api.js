@@ -54,6 +54,15 @@ let modelsUsed = {};
 // Set when the last run's web searches hit a bot check; the bubble queue then
 // waits longer before the next reel (rapid runs are what trip the checks).
 let lastSearchBlocked = false;
+// Dec 16: what to tell the user when Exa did not answer because of their key (the search health
+// line carries Exa's HTTP code). Nothing for timeouts or no internet: there is nothing to act on.
+export const exaNotice = (health) => {
+  const code = (String(health || '').match(/exa_failed=\[[^\]]*?HTTP (401|402|403|429)/) || [])[1];
+  if (code === '402') return 'Your Exa search limit is used up, so this check had little or no web search. Add another Exa key in Settings, or wait for your Exa credits to reset.';
+  if (code === '429') return 'Exa is limiting your searches right now, so this check had little or no web search. Wait a bit and check again, or use another Exa key in Settings.';
+  if (code === '401' || code === '403') return 'Exa did not accept your key, so this check had little or no web search. Check the key in Settings.';
+  return null;
+};
 export const searchCooldownMs = () => (lastSearchBlocked ? 30000 : 0);
 // Why a backup model answered, per job (Nov 29); goes into the models column of the run log.
 let modelFallbacks = [];
@@ -3963,6 +3972,7 @@ export const analyzeReelApi = async (url) => {
     sources: evidence,
     // Card flow result (shown later by the card screen; the old verdict stays on screen for now).
     card: cardResult,
+    searchNotice: exaNotice(searchHealth),
   };
   } catch (e) {
     await logRun({

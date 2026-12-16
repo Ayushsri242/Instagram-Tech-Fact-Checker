@@ -197,6 +197,14 @@ export default function ResultScreen({ route, navigation }) {
             the report - tools with repos, install commands, verified badges,
             gotchas and sources - was never on screen at all, because only
             ReportCard draws `reel.report` and this screen never imported it. */}
+        {!!reel.searchNotice && (
+          <TouchableOpacity
+            style={[styles.card, { borderWidth: 1, borderColor: colors.verdictPartial }]}
+            onPress={() => navigation.navigate('Settings')}
+          >
+            <Text style={[styles.summaryText, { color: colors.verdictPartial }]}>⚠️  {reel.searchNotice}</Text>
+          </TouchableOpacity>
+        )}
         {/* Dec 12: the card check (official pages, question by question). Computed since Nov 28, never shown. */}
         {reel.card ? <OfficialCheck card={reel.card} /> : null}
         {reel.report ? (
