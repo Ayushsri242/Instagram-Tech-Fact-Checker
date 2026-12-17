@@ -2677,8 +2677,8 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
       const graded = ok && opts.money && status === 'contradicted' && PAY_CLAIM.test(c.claim || '') ? (payGapStatus(c.claim, c.quote) || status) : status;
       if (graded !== status) notes.push(`Pay gap re-graded ${status} -> ${graded}: "${cleanLine(c.claim)}" vs "${c.quote}"`);
       // Dec 11 (B fix): proven points of a not-fully-proven claim pass the same listing gate as a claim quote.
-      const proven = !ok && c && Array.isArray(c.proven) ? c.proven.filter((x) => offerSource(x.url)) : [];
-      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}), ...(c && c.points ? { points: c.points } : {}), ...(proven.length ? { proven } : {}), ...(c && c.bigJudge ? { bigJudge: c.bigJudge } : {}) };
+      const provenPoints = !ok && c && Array.isArray(c.proven) ? c.proven.filter((x) => offerSource(x.url)) : [];
+      return { claim: cleanLine(c && c.claim), main: c && c.main !== false, status: ok ? graded : 'not_found', ...(ok ? { source: c.source, quote: c.quote, url: proof.url } : {}), ...(c && c.points ? { points: c.points } : {}), ...(provenPoints.length ? { proven: provenPoints } : {}), ...(c && c.bigJudge ? { bigJudge: c.bigJudge } : {}) };
     });
     if (wrongOfferSources) notes.push(`Discarded ${wrongOfferSources} claim checks without a quote from the matching listing.`);
     const main = checks.filter((c) => c.main);
