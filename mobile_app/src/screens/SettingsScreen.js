@@ -241,6 +241,8 @@ export default function SettingsScreen({ navigation }) {
             autoCorrect={false}
             secureTextEntry
             selectTextOnFocus
+            autoComplete="off"
+            importantForAutofill="no"
           />
           <Text style={styles.keyStatus}>
             Status: {hasGroqApiKey ? 'Saved on device · backup in Downloads/Assay' : 'Not saved'}
@@ -280,6 +282,8 @@ export default function SettingsScreen({ navigation }) {
             autoCorrect={false}
             secureTextEntry
             selectTextOnFocus
+            autoComplete="off"
+            importantForAutofill="no"
           />
           <Text style={styles.keyStatus}>Status: {hasExaKey ? 'Saved on device' : 'Not saved'}</Text>
           <View style={styles.buttonRow}>
@@ -310,6 +314,8 @@ export default function SettingsScreen({ navigation }) {
             autoCorrect={false}
             secureTextEntry
             selectTextOnFocus
+            autoComplete="off"
+            importantForAutofill="no"
           />
           <Text style={styles.keyStatus}>Status: {hasGhToken ? 'Saved on device' : 'Not saved'}{ghToken && !isGhToken(ghToken) ? ' | Not a GitHub token' : ''}</Text>
           <View style={styles.buttonRow}>
