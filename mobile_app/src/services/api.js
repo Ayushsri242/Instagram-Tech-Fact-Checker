@@ -670,7 +670,13 @@ const WAIT_BUDGET_MS = 150000;
 const callGroq = async (apiKey, messages, { job, json, accept, temperature, maxTokens }) => {
   let lastError;
   let waitedMs = 0;
-  for (const model of MODEL_CHAINS[job]) {
+  // Dec 17: when the whole chain has failed, two second chances, once each: the last model again
+  // after a broken reply (new seed: seed 7 repeats it), and a model whose limit ends within 2 minutes
+  // (a daily limit is not waited on above, but Groq's "try again in 45s" is worth waiting for).
+  const queue = [...MODEL_CHAINS[job]];
+  let seed = 7, retriedBadReply = false, retriedLimit = false, shortLimit = null;
+  for (let i = 0; i < queue.length; i++) {
+    const model = queue[i];
     for (let attempt = 0; attempt <= MAX_WAITS_PER_MODEL; attempt++) {
       try {
         const response = await axios.post(
@@ -686,7 +692,7 @@ const callGroq = async (apiKey, messages, { job, json, accept, temperature, maxT
             // Same evidence, same verdict as far as the model allows: a fixed
             // seed makes sampling repeatable (Groq: best effort). Oct 8: the
             // unchanged judge gave FAKE then MISLEADING on identical evidence.
-            seed: 7,
+            seed,
           },
           { timeout: 90000, headers: { Authorization: 'Bearer ' + apiKey } }
         );
@@ -741,7 +747,27 @@ const callGroq = async (apiKey, messages, { job, json, accept, temperature, maxT
         // Nov 29: why the next model (the backup) had to answer, for the run log.
         const status = error.response ? error.response.status : null;
         const apiMsg = error.response && error.response.data && error.response.data.error && error.response.data.error.message;
-        modelFallbacks.push(`${job}: ${shortModel(model)} failed (${status ? 'HTTP ' + status + ' ' : ''}${String(apiMsg || error.message || 'error').replace(/\s+/g, ' ').slice(0, 90)})`);
+        modelFallbacks.push(`${job}: ${shortModel(model)} failed (${status ? 'HTTP ' + status + ' ' : ''}${String(apiMsg || error.message || 'error').replace(/\s+/g, ' ').slice(0, status === 429 ? 260 : 90)})`);
+        if (status === 429 && !shortLimit) {
+          const ms = parseResetMs((String(apiMsg || '').match(/try again in ((?:[\d.]+(?:ms|h|m|s))+)/i) || [])[1]);
+          if (ms && ms <= 120000) shortLimit = { model, ms: ms + 500 };
+        }
+        if (i === queue.length - 1) {
+          const badReply = !error.response && (error instanceof SyntaxError || /^(Empty reply|Reply from)|JSON/i.test(error.message || ''));
+          if (badReply && !retriedBadReply) {
+            retriedBadReply = true;
+            seed = 8;
+            queue.push(model);
+          } else if (shortLimit && !retriedLimit && waitedMs + shortLimit.ms <= WAIT_BUDGET_MS) {
+            retriedLimit = true;
+            waitedMs += shortLimit.ms;
+            const before = (getJobState().running || {}).note || null;
+            setJobNote("Waiting for Groq's free limit", Date.now() + shortLimit.ms);
+            await sleep(shortLimit.ms);
+            setJobNote(before);
+            queue.push(shortLimit.model);
+          }
+        }
         break; // not a rate limit, or still limited after waiting: next model
       }
     }
