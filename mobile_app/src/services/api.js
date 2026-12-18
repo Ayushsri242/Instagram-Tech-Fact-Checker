@@ -1675,6 +1675,21 @@ const listTitle = (modelName, tools, author) => {
 // "busybee_website" and "busybee website" are the same name.
 const flatKey = (s) => String(s || '').toLowerCase().replace(/[\s_.\-]+/g, '');
 
+// Dec 18: last-resort title. The picker abstains on names with too few signals ("anti.jobs", "Microsoft
+// Fabric Data Days") and the post showed "Unidentified" (8 of 57 checks in Sheets 14-16) while the card
+// had found that very name's official, live site. Two independent finds agree: the model's name (or a
+// subject tool) equals a card item that has a live official link. Window titles and handles never get one.
+const cardTitle = (modelName, tools, card) => {
+  const items = (card && Array.isArray(card.fields)) ? card.fields : [];
+  const names = [modelName, ...(tools || []).filter((t) => t && t.role === 'subject').map((t) => t.name)]
+    .map(flatKey).filter((k) => k.length >= 4);
+  if (!names.length) return null;
+  const same = (a, b) => a === b || (Math.min(a.length, b.length) >= 6 && (a.includes(b) || b.includes(a)));
+  const hit = items.find((f) => f && /^https?:\/\//.test(String(f.official_link || ''))
+    && (f.alive === 'live' || f.exists === 'yes') && names.some((k) => same(k, flatKey(f.name))));
+  return hit ? String(hit.name).slice(0, 60) : null;
+};
+
 // Names OCR read as "<name> ~/Projects", "<name> /Projects", "<name> -/Projects"
 // or "<name> ~/.gemini/antigravity/scratch" - an IDE's recent-folders list.
 // OCR drops or mangles the "~", so the path word or a slash path is the tell.
@@ -3878,6 +3893,7 @@ export const analyzeReelApi = async (url) => {
     ? listTitle(modelTechName, claimsData.tools, media.author) : null) ||
     subject.name || fallbackName ||
     (listPost ? listTitle(modelTechName, claimsData.tools, media.author) : null) ||
+    cardTitle(modelTechName, claimsData.tools, cardResult) ||
     'Unidentified';
 
   // The card flow, side by side with the verdict above (the screen keeps the old verdict).
