@@ -3903,7 +3903,7 @@ export const analyzeReelApi = async (url) => {
   // Dec 4 (step 3) hype rule, Dec 5 headline step A and catch question: all decided in decideVerdict
   // (card_verdict.js), which records every step in card.decision.
   if (cardResult) {
-    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, modelV: normalized.verdictModel, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type };
+    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, modelV: normalized.verdictModel, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type, cardItems: cardResult.items };
     let d = decideVerdict(inputs);
     // Catch question: a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
     // Dec 8: also on PARTIALLY_TRUE, so the user sees the catch (user: "PT with the right catch counts").

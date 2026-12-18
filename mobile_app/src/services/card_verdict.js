@@ -380,7 +380,7 @@ export const uncheckedPromises = (card) => {
 // trace shows which rule set the verdict (stage audit: 9 of 11 right reels were right by luck,
 // and nothing recorded which rule decided). Same order and rules as before; a card that crashed
 // ('ERROR') now counts as "could not check" instead of becoming the verdict.
-export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null }) => {
+export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null, cardItems = null }) => {
   const card = cardV === 'ERROR' ? null : cardV;
   let v = combineVerdicts(card, oldV, blockTrue);
   const steps = [{ rule: OPEN(card) ? 'old-flow' : 'card', to: v, why: `card=${cardV || '-'} old=${oldV || '-'}${blockTrue ? ' (unchecked offer)' : ''}` }];
@@ -409,6 +409,17 @@ export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, c
   // check's HYPE. Last, so every rule above (the catch too) still wins. Only HYPE over TRUE: keeping the old flow's
   // MISLEADING too, or raising PARTIALLY_TRUE, called honest posts worse on practice.
   if (v === 'TRUE' && card === 'TRUE' && oldV === 'HYPE') set('old-hype', 'HYPE', 'the facts checked are right, but the full check found the post oversells them');
+  // Dec 18: a list of real platforms (or a real programme) was shown UNVERIFIED: every site the card checked exists,
+  // none is flagged, only pay / work is not confirmed on official pages (the Dec 3 gig_list rule then makes the card
+  // UNVERIFIED, and the old flow said UNVERIFIED too). That tells the user nothing; "sites are real, pay not
+  // confirmed" does. A single earning site keeps the strict rule (unknown earn-by-tasks sites are where scams are).
+  // Offline (trace/exists_only_count.cjs, variant B): fresh 5 fixed / 0 broke, practice 2 / 0, exam v2 0 / 0, adj 1 / 0.
+  const items = Array.isArray(cardItems) ? cardItems : [];
+  if (v === 'UNVERIFIED' && card === 'UNVERIFIED' && items.length && !(cardType === 'gig' && items.length === 1)
+    && !items.some((i) => ['PARTIALLY_TRUE', 'HYPE', 'MISLEADING', 'FAKE'].includes(i && i.verdict))
+    && items.some((i) => ((i && i.reasons) || []).some((r) => (r.field === 'exists' || r.field === 'alive') && r.verdict === 'TRUE'))) {
+    set('exists-only', 'PARTIALLY_TRUE', 'the sites are real; what they pay or offer is not confirmed on their official pages');
+  }
   // Dec 16: a proven-false main claim was outvoted by the post's true claims, or covered by the card's own questions,
   // and shown PARTIALLY_TRUE (10 of 24 planted lies). Both signals are needed: without the judge model's own
   // MISLEADING, 5-6 honest practice reels turned red. HYPE, never MISLEADING. Last, so no rule above softens it.
