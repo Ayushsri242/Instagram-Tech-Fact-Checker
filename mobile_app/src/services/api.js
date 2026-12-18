@@ -2696,8 +2696,12 @@ const applyEvidenceRules = (report, evidence, techName, opts = {}) => {
       // A per-claim answer was already checked against its passage (cleaned
       // text: a quote across a markdown link would fail the raw-page test).
       const proof = status === 'not_found' ? null : c.verified && c.quote ? { url: c.url } : proven({ source: c.source, quote: c.quote });
-      const ok = proof && offerSource(proof.url);
-      if (proof && !ok) wrongOfferSources++;
+      // Dec 18: a quote found only in the post's own text is the claim repeated, not a check of it
+      // (DfxZzjWPi48: "supported" by the reel's screen text). Gotchas may still quote the post.
+      const selfOnly = Boolean(proof && !proof.url);
+      if (selfOnly) notes.push(`Dropped claim check quoted from the post itself: "${cleanLine(c.claim)}"`);
+      const ok = proof && !selfOnly && offerSource(proof.url);
+      if (proof && !ok && !selfOnly) wrongOfferSources++;
       // Source and quote kept so a test run shows WHY a claim was judged (Nov 25).
       // Money: a "contradicted" pay claim is re-graded by its numbers (payGapStatus).
       const graded = ok && opts.money && status === 'contradicted' && PAY_CLAIM.test(c.claim || '') ? (payGapStatus(c.claim, c.quote) || status) : status;
