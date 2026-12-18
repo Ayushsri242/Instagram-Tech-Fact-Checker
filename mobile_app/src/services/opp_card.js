@@ -83,7 +83,11 @@ const parsePayClause = (clause) => {
   // Dec 4: a range whose top is below its bottom is an OCR cut ("$60-$1" from "$60-$180"):
   // keep the first figure only, so a garbled screen figure is never read as a pay promise.
   const q = String(clause || '').replace(/([$₹€£]\s?(\d[\d,]*(?:\.\d+)?))\s*[-–]\s*[$₹€£]?\s?(\d[\d,]*(?:\.\d+)?)(?!\s*(?:k\b|lakh|\d))/gi,
-    (all, first, a, b) => (parseFloat(b.replace(/,/g, '')) < parseFloat(a.replace(/,/g, '')) ? first : all));
+    (all, first, a, b) => (parseFloat(b.replace(/,/g, '')) < parseFloat(a.replace(/,/g, '')) ? first : all))
+    // Dec 18 (DgfKPDhD8V1): "$40-120/hr" was read as $40-$40 (only figures next to a sign count), so the post's
+    // "over $100" looked 2x above the official top -> honest post MISLEADING. The range's second figure takes
+    // the first one's sign: "$40-$120/hr".
+    .replace(/([$₹€£])(\s?\d[\d,]*(?:\.\d+)?\s*[-–]\s*)(\d[\d,]*(?:\.\d+)?)(?!\s*(?:k\b|lakh|\d|[.,]\d))/g, '$1$2$1$3');
   // Dec 12: one amount listed in several currencies ("4,615 USD / 3,440 GBP / 6,470 CAD / 4,110 EUR") was read
   // as EUR 6,470 (currency = first one found anywhere, max = biggest number). Each figure now has its own
   // currency and only figures in the first figure's currency are kept.
