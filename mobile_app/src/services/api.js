@@ -585,6 +585,11 @@ export const recipeQueries = (claimsData, post = {}) => {
 const DAY_MS = 24 * 3600000;
 export const DAILY_TOKEN_LIMIT = 200000;
 let usageByModel = null;
+// Dec 18: the tally was one for the whole app, so after a key swap the new key's amount left was
+// unknown (the old key's use was shown). Now kept per key (its last 4 characters), per model.
+let keyTag = null;
+let usageByKey = null;
+export const keyTagOf = (apiKey) => String(apiKey || '').trim().slice(-4);
 let runTokens = {};
 
 const loadUsage = async () => {
@@ -593,15 +598,37 @@ const loadUsage = async () => {
     const saved = await getApiLimits();
     usageByModel = (saved && saved.usage) || {};
     if (!limitsByModel) limitsByModel = (saved && saved.byModel) || {};
+    usageByKey = (saved && saved.usageByKey) || {};
+    keyTag = (saved && saved.keyTag) || null;
   } catch (e) {
     usageByModel = {};
     if (!limitsByModel) limitsByModel = {};
+    usageByKey = {};
   }
+};
+
+// The key a call is about to use. A different key than last time: park the old key's tally and
+// bring back this key's (empty for a key never used: "counting from now"). The first key seen
+// keeps the tally saved before per-key counting existed.
+const useKey = async (apiKey) => {
+  const tag = keyTagOf(apiKey);
+  if (!tag) return;
+  await loadUsage();
+  if (keyTag === tag) return;
+  if (keyTag) {
+    usageByKey[keyTag] = { usage: usageByModel, byModel: limitsByModel };
+    const next = usageByKey[tag] || {};
+    usageByModel = next.usage || {};
+    limitsByModel = next.byModel || {};
+    delete usageByKey[tag];
+  }
+  keyTag = tag;
+  await saveUsage();
 };
 
 const saveUsage = async () => {
   try {
-    await saveApiLimits({ byModel: limitsByModel || {}, usage: usageByModel });
+    await saveApiLimits({ byModel: limitsByModel || {}, usage: usageByModel, usageByKey: usageByKey || {}, keyTag });
   } catch (e) {
     // a display aid; never break a call over it
   }
@@ -643,6 +670,39 @@ const calibrateDaily = async (model, data) => {
 const usedToday = (rec, now = Date.now()) =>
   rec && rec.log ? rec.log.filter(([t]) => now - t < DAY_MS).reduce((sum, [, n]) => sum + n, 0) : 0;
 
+// Dec 18: what one check costs each model (median of 62 checks, Sheets 15-17: Reader 8k, Judge 15k).
+export const CHECK_NEEDS = { 'qwen3.8-27b': 8000, 'gpt-oss-120b': 15000 };
+
+// Home's usage bar: what is LEFT today for the key in use, per model, and how many checks that is
+// (a check needs both models, so the lower one counts). `tag` = the key now saved in Settings.
+// Groq reports tokens per minute, never per day: the daily figure is our own tally, re-anchored to
+// Groq's "Used X" whenever a daily refusal states it. Keys of one Groq account share one limit.
+export const usageSummary = (limits, tag = null, now = Date.now()) => {
+  if (!limits) return null;
+  const sameKey = !tag || !limits.keyTag || limits.keyTag === tag;
+  const parked = ((limits.usageByKey || {})[tag]) || {};
+  const usage = sameKey ? (limits.usage || {}) : (parked.usage || {});
+  const byModel = sameKey ? (limits.byModel || {}) : (parked.byModel || {});
+  const models = Object.keys(LIMIT_LABELS).map((model) => {
+    const rec = usage[model];
+    const limit = (rec && rec.limit) || DAILY_TOKEN_LIMIT;
+    const left = Math.max(0, limit - usedToday(rec, now));
+    return { model, label: LIMIT_LABELS[model], left, limit, frac: left / limit,
+      checks: Math.floor(left / CHECK_NEEDS[model]), known: Boolean(rec) };
+  });
+  const lowest = models.reduce((a, b) => (b.frac < a.frac ? b : a));
+  let minute = null;
+  for (const [model, rec] of Object.entries(byModel)) {
+    const st = limitState(rec, now);
+    if (!st || st.tokLeft === null || !st.tokLimit) continue;
+    const frac = st.tokLeft / st.tokLimit;
+    if (!minute || frac < minute.frac) minute = { label: LIMIT_LABELS[model] || model, left: st.tokLeft, limit: st.tokLimit, frac };
+  }
+  return { checksLeft: Math.min(...models.map((m) => m.checks)), frac: lowest.frac, models, minute,
+    keyTag: tag || limits.keyTag || null, counting: !models.some((m) => m.known) };
+};
+export const formatTokens = (v) => shortCount(Math.round(v));
+
 export const resetRunTokens = () => { runTokens = {}; };
 // "extract=qwen3.8-27b in=5210 out=840 cached=0; verdict=gpt-oss-120b ...; total=13350"
 const describeRunTokens = () => {
@@ -675,6 +735,8 @@ const callGroq = async (apiKey, messages, { job, json, accept, temperature, maxT
   // (a daily limit is not waited on above, but Groq's "try again in 45s" is worth waiting for).
   const queue = [...MODEL_CHAINS[job]];
   let seed = 7, retriedBadReply = false, retriedLimit = false, shortLimit = null;
+  // Dec 18: count this call's tokens against the key that pays for them.
+  await useKey(apiKey).catch(() => {});
   for (let i = 0; i < queue.length; i++) {
     const model = queue[i];
     for (let attempt = 0; attempt <= MAX_WAITS_PER_MODEL; attempt++) {

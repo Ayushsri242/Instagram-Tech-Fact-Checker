@@ -86,9 +86,11 @@ export const failAnalysis = async (message, url = null) => {
       reelId: 'failed-' + (code || 'link') + '-' + Date.now(),
       url,
       verdict: 'FAILED',
-      techName: "Couldn't check this reel",
-      title: code ? 'instagram.com/' + code : url,
+      // Dec 18: the link is the row's name (History showed 9 rows all called "Couldn't check this reel").
+      techName: code ? 'instagram.com/reel/' + code : url,
+      title: code ? 'instagram.com/reel/' + code : url,
       factualReality: reason,
+      failReason: reason,
       failed: true,
       createdAt: new Date().toISOString(),
     });
@@ -96,5 +98,28 @@ export const failAnalysis = async (message, url = null) => {
   await call('stopAnalysisService');
   if (!userIsWatching()) {
     await call('showNotification', "Couldn't check this reel", reason);
+  }
+};
+
+// Dec 18: once Groq's daily limit is used up, every reel still waiting would fail one after another
+// (9 in 4 minutes). They are saved as not checked instead, with one notification, ready for
+// "Retry all failed" when the limit frees up or a new key is added.
+export const skipWaiting = async (urls, reason) => {
+  for (const url of urls || []) {
+    const code = (String(url || '').match(/(?:reel|p)\/([A-Za-z0-9_-]+)/) || [])[1] || null;
+    await saveReelResult({
+      reelId: 'failed-' + (code || 'link') + '-' + Date.now(),
+      url,
+      verdict: 'FAILED',
+      techName: code ? 'instagram.com/reel/' + code : url,
+      title: code ? 'instagram.com/reel/' + code : url,
+      factualReality: reason,
+      failReason: reason,
+      failed: true,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  if ((urls || []).length) {
+    await call('showNotification', urls.length + ' waiting reel' + (urls.length > 1 ? 's' : '') + ' not checked', reason);
   }
 };

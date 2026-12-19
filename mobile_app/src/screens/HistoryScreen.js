@@ -8,7 +8,8 @@ import {
   SafeAreaView,
 } from 'react-native';
 import { colors } from '../theme/colors';
-import { getAllReels, deleteReelById } from '../services/storage';
+import { getAllReels, deleteReelById, getFailedLinks } from '../services/storage';
+import { retryAllFailed } from '../services/retryFailed';
 import { verdictLabel, verdictColor, shownVerdict, savedTime, dayLabel, whenText } from '../services/verdicts';
 
 // Newest first, under "Today", "Yesterday", "Oct 11"... (Oct 13: History had no
@@ -28,10 +29,20 @@ const groupByDay = (reels) => {
 
 export default function HistoryScreen({ navigation }) {
   const [reels, setReels] = useState([]);
+  const [failedCount, setFailedCount] = useState(0);
+  const [retryNote, setRetryNote] = useState('');
 
   const loadReels = async () => {
     const data = await getAllReels();
     setReels(data);
+    setFailedCount((await getFailedLinks()).length);
+  };
+
+  // Dec 18: every failed check back into the queue in one tap.
+  const retryAll = async () => {
+    const r = await retryAllFailed();
+    setRetryNote(r.message);
+    if (r.queued) setFailedCount(0);
   };
 
   useEffect(() => {
@@ -49,6 +60,12 @@ export default function HistoryScreen({ navigation }) {
   return (
     <SafeAreaView style={styles.container}>
       {/* The screen header already says "History"; a second title repeated it. */}
+      {failedCount > 0 && (
+        <TouchableOpacity style={styles.retryAll} onPress={retryAll}>
+          <Text style={styles.retryAllText}>↻  Retry all failed ({failedCount})</Text>
+        </TouchableOpacity>
+      )}
+      {!!retryNote && <Text style={styles.retryNote}>{retryNote}</Text>}
       {reels.length === 0 ? (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyText}>No saved fact-checks yet.</Text>
@@ -68,10 +85,14 @@ export default function HistoryScreen({ navigation }) {
             >
               <View style={[styles.verdictDot, { backgroundColor: verdictColor(shownVerdict(item)) }]} />
               <View style={styles.cardInfo}>
-                <Text style={styles.cardTitle} numberOfLines={1}>{item.techName || item.title}</Text>
+                {/* Dec 18: a failed check is named by its link (all were "Couldn't check this reel"), with the reason under it. */}
+                <Text style={styles.cardTitle} numberOfLines={1}>{item.failed ? (item.title || item.url) : (item.techName || item.title)}</Text>
                 <Text style={styles.cardMeta}>
                   {verdictLabel(shownVerdict(item))}{savedTime(item) ? '  ·  ' + whenText(savedTime(item)) : ''}
                 </Text>
+                {item.failed && !!(item.failReason || item.factualReality) && (
+                  <Text style={styles.cardMeta} numberOfLines={2}>{item.failReason || item.factualReality}</Text>
+                )}
               </View>
 
               <TouchableOpacity
@@ -114,6 +135,9 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   verdictDot: { width: 10, height: 10, borderRadius: 5, marginRight: 12 },
+  retryAll: { marginHorizontal: 16, marginTop: 12, backgroundColor: colors.accentCyan, borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
+  retryAllText: { color: '#000', fontWeight: 'bold', fontSize: 14 },
+  retryNote: { color: colors.textSecondary, fontSize: 12.5, marginHorizontal: 16, marginTop: 8 },
   cardMeta: { color: colors.textSecondary, fontSize: 12.5, marginTop: 3 },
   emptyContainer: {
     flex: 1,

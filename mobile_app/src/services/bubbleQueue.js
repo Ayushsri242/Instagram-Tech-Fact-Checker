@@ -1,7 +1,7 @@
 import { DeviceEventEmitter, NativeModules } from 'react-native';
 import { analyzeReelApi, sleep, nextRunWaitMs, searchCooldownMs } from './api';
-import { saveReelResult } from './storage';
-import { beginAnalysis, finishAnalysis, failAnalysis, noteQueueGrew, noteQueueWaiting } from './jobNotify';
+import { saveReelResult, removeFailedFor } from './storage';
+import { beginAnalysis, finishAnalysis, failAnalysis, noteQueueGrew, noteQueueWaiting, skipWaiting } from './jobNotify';
 import { trace, shortRef } from './trace';
 import { setJobsWaiting, setNextStart } from './jobState';
 import { reportDeadRuns } from './crashLog';
@@ -21,6 +21,7 @@ const queue = [];
 let isProcessing = false;
 let pausedUntil = 0; // set while waiting between reels
 let started = false;
+let current = null; // the link running now (Retry all must not queue it again)
 
 const processQueue = async () => {
   if (isProcessing || queue.length === 0) {
@@ -30,6 +31,7 @@ const processQueue = async () => {
   isProcessing = true;
 
   const url = queue.shift();
+  current = url;
   setJobsWaiting(queue.length, queue.map(shortRef));
   setNextStart(null);
   const startedAt = Date.now();
@@ -53,7 +55,17 @@ const processQueue = async () => {
     hadError = true;
     trace('doomscroll: FAILED ' + shortRef(url) + ' after ' + Math.round((Date.now() - startedAt) / 1000) + 's - ' + String(e && e.message).slice(0, 120));
     await failAnalysis(e && e.message, url);
+    // Dec 18: a used-up DAILY limit fails every reel after it too; save the waiting ones as not
+    // checked at once instead of running each into the same wall.
+    if (/tokens per day|\bTPD\b|requests per day|\bRPD\b/i.test(String(e && e.message)) && queue.length) {
+      const left = queue.splice(0, queue.length);
+      setJobsWaiting(0, []);
+      trace('doomscroll: daily limit - ' + left.length + ' waiting reels saved as not checked');
+      await skipWaiting(left, 'Not checked: the Groq daily limit was used up. Tap "Retry all failed" when it frees up or after adding a new key.');
+    }
   } finally {
+    // Dec 18: one row per reel - older failed entries for this reel go (a retry, or the same reel again).
+    await removeFailedFor(url, startedAt);
     TechFactChecker.setBubbleColor('#00E5FF');
   }
 
@@ -74,15 +86,28 @@ const processQueue = async () => {
     }
   }
   isProcessing = false;
+  current = null;
   processQueue();
 };
 
 const onReel = (url) => {
-  TechFactChecker.setBubbleColor('#00E5FF'); // blue at once, so the user can queue the next reel
   // If the bubble logged a copy and this line is missing, JS was not listening.
   trace('doomscroll: JS received reel ' + shortRef(url) + ', queue now ' + (queue.length + 1));
   // Tell native it arrived; unconfirmed links are re-delivered at start-up.
   if (TechFactChecker.ackReel) TechFactChecker.ackReel(url);
+  enqueue(url);
+};
+
+// Dec 18: "Retry all failed" (History and Home) puts the saved links in the same queue.
+export const queueReels = (urls) => {
+  if (!TechFactChecker) return 0;
+  let added = 0;
+  for (const url of urls || []) if (!queue.includes(url) && url !== current) { enqueue(url); added++; }
+  return added;
+};
+
+const enqueue = (url) => {
+  TechFactChecker.setBubbleColor('#00E5FF'); // blue at once, so the user can queue the next reel
   // A saved link and a live tap of the same reel can both arrive at start-up.
   if (queue.includes(url)) return;
   queue.push(url);

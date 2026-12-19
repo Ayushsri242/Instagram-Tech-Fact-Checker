@@ -17,9 +17,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
 import { colors } from '../theme/colors';
 import HomeTour from '../components/HomeTour';
-import { getApiLimits, getOfflineMode, getUnseenResults, getAllReels } from '../services/storage';
+import { getApiLimits, getOfflineMode, getUnseenResults, getAllReels, getFailedLinks } from '../services/storage';
 import { verdictLabel, verdictColor, shownVerdict, savedTime, timeAgo } from '../services/verdicts';
-import { describeLimits } from '../services/api';
+import { usageSummary, keyTagOf } from '../services/api';
+import { getGroqApiKey } from '../services/secrets';
+import { retryAllFailed } from '../services/retryFailed';
+import UsageBar from '../components/UsageBar';
 import { getJobState, subscribeJob, JOB_STAGES, setLastFailure } from '../services/jobState';
 import { subscribeUpdateProgress } from '../services/updater';
 
@@ -38,6 +41,9 @@ export default function HomeScreen({ navigation }) {
   const [job, setJob] = useState(getJobState());
   const [tick, setTick] = useState(Date.now());
   const [updateProgress, setUpdateProgress] = useState(null);
+  const [keyTag, setKeyTag] = useState(null);
+  const [failedCount, setFailedCount] = useState(0);
+  const [retryNote, setRetryNote] = useState('');
 
   // Coach Mark state
   const [showTour, setShowTour] = useState(false);
@@ -89,8 +95,11 @@ export default function HomeScreen({ navigation }) {
         const fresh = await getUnseenResults();
         setUnseen(fresh);
         setRecent((await getAllReels()).slice(0, Math.min(8, Math.max(4, fresh.length))));
+        setFailedCount((await getFailedLinks()).length);
         setNow(Date.now());
       };
+      // The key in Settings, read once per visit (a swap happens there).
+      getGroqApiKey().then((k) => setKeyTag(keyTagOf(k) || null)).catch(() => {});
       refresh();
       // The per-minute token window resets within a minute; re-read while this
       // screen is showing so the header is not frozen at its last value.
@@ -99,7 +108,13 @@ export default function HomeScreen({ navigation }) {
     }, [])
   );
 
-  const limitLine = isOffline ? 'OFFLINE MODE' : describeLimits(limits, now);
+  const usage = isOffline ? null : usageSummary(limits, keyTag, now);
+
+  const retryAll = async () => {
+    const r = await retryAllFailed();
+    setRetryNote(r.message);
+    if (r.queued) setFailedCount(0);
+  };
 
   // Only Instagram post links start an analysis. The box used to take anything
   // - a YouTube link went into the pipeline and failed a minute later - while
@@ -150,7 +165,24 @@ export default function HomeScreen({ navigation }) {
 
         {/* Groq usage on its own row: squeezed between History and Settings it
             wrapped into tiny unreadable text (Oct 13 recording). */}
-        {!!limitLine && <Text style={styles.limitText}>{limitLine.split(String.fromCharCode(10)).join('   ·   ')}</Text>}
+        {isOffline ? <Text style={styles.limitText}>OFFLINE MODE</Text> : <UsageBar summary={usage} />}
+
+        {/* Dec 18: failed checks can all be run again in one tap (they used to be retried one by one, by hand). */}
+        {(failedCount > 0 || !!retryNote) && !job.running && !(job.waiting > 0) && (
+          <View style={[styles.jobStrip, styles.failedStrip]}>
+            {failedCount > 0 && (
+              <View style={styles.jobRow}>
+                <Text style={styles.jobTitle} numberOfLines={1}>
+                  {failedCount} reel{failedCount > 1 ? 's' : ''} couldn't be checked
+                </Text>
+                <TouchableOpacity style={styles.retrySmall} onPress={retryAll}>
+                  <Text style={styles.retryText}>↻  Retry all</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+            {!!retryNote && <Text style={styles.jobStage}>{retryNote}</Text>}
+          </View>
+        )}
 
         {updateProgress !== null && (
           <View style={styles.updateBanner}>
@@ -277,9 +309,10 @@ export default function HomeScreen({ navigation }) {
               <TouchableOpacity key={r.reelId} style={styles.recentRow} onPress={() => navigation.navigate('Result', { reel: r })}>
                 <View style={[styles.verdictDot, { backgroundColor: verdictColor(shownVerdict(r)) }]} />
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.recentTitle} numberOfLines={1}>{r.techName || r.title || 'Reel'}</Text>
-                  <Text style={styles.recentMeta}>
+                  <Text style={styles.recentTitle} numberOfLines={1}>{r.failed ? (r.title || r.url) : (r.techName || r.title || 'Reel')}</Text>
+                  <Text style={styles.recentMeta} numberOfLines={r.failed ? 2 : 1}>
                     {verdictLabel(shownVerdict(r))}{savedTime(r) ? '  ·  ' + timeAgo(savedTime(r)) : ''}
+                    {r.failed && (r.failReason || r.factualReality) ? '\n' + (r.failReason || r.factualReality) : ''}
                   </Text>
                 </View>
                 {unseen.some((u) => u.reelId === r.reelId) && (
@@ -419,6 +452,8 @@ const styles = StyleSheet.create({
   jobStage: { color: colors.textMuted, fontSize: 13, marginTop: 6 },
   retryBtn: { alignSelf: 'flex-start', marginTop: 10, backgroundColor: colors.accentCyan, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 16 },
   retryText: { color: '#000', fontWeight: 'bold', fontSize: 14 },
+  retrySmall: { backgroundColor: colors.accentCyan, borderRadius: 10, paddingVertical: 6, paddingHorizontal: 12 },
+  failedStrip: { marginTop: 6, paddingVertical: 10 },
   jobNote: { color: colors.warning || '#eab308', fontSize: 12.5, marginTop: 4 },
   jobTrack: { height: 4, borderRadius: 2, backgroundColor: colors.cardBorder, marginTop: 10, overflow: 'hidden' },
   jobFill: { height: 4, backgroundColor: colors.accentCyan },

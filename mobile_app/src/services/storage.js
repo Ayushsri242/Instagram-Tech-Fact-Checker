@@ -56,6 +56,36 @@ export const deleteReelById = async (reelId) => {
   }
 };
 
+// Dec 18: a failed check is saved with its link so it can be retried. When the same reel is checked
+// again (Retry all failed, or a new tap), the older failed entries for it go: one row per reel.
+const reelCode = (url) => (String(url || '').match(/(?:reels?|p)\/([A-Za-z0-9_-]+)/) || [])[1] || String(url || '');
+export const removeFailedFor = async (url, before = Date.now()) => {
+  try {
+    const code = reelCode(url);
+    const existing = await getAllReels();
+    const updated = existing.filter((r) => !(r.failed && reelCode(r.url) === code && (r.savedAt || 0) < before));
+    if (updated.length !== existing.length) await AsyncStorage.setItem(STORAGE_KEYS.REELS, JSON.stringify(updated));
+  } catch (e) {
+    console.error('Failed to clear old failed entries:', e);
+  }
+};
+
+// Failed checks to retry: one link per reel, and not a reel that was checked fine later.
+export const getFailedLinks = async () => {
+  const all = await getAllReels();
+  const done = new Set(all.filter((r) => !r.failed && r.url).map((r) => reelCode(r.url)));
+  const seen = new Set();
+  const out = [];
+  for (const r of all) {
+    if (!r.failed || !r.url) continue;
+    const code = reelCode(r.url);
+    if (done.has(code) || seen.has(code)) continue;
+    seen.add(code);
+    out.push(r.url);
+  }
+  return out;
+};
+
 // Settings > Clear history: every check, every AI chat, the NEW badges.
 export const clearAllHistory = async () => {
   const keys = await AsyncStorage.getAllKeys();
