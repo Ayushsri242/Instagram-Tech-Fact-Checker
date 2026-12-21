@@ -78,7 +78,20 @@ class TechFactCheckerModule(private val reactContext: ReactApplicationContext) :
     // Exa search key from Settings (Nov 19). Empty = old engines only.
     @ReactMethod
     fun setExaKey(key: String, promise: Promise) {
-        com.techfactchecker.app.domain.WebValidator.exaKey = key.trim()
+        val v = com.techfactchecker.app.domain.WebValidator
+        // Dec 21: a different key ends a pause started by the old key (credits used up, key refused).
+        // The same key is set again before every check, so only a change resets it.
+        if (v.exaKey != key.trim()) { v.exaFailedUntil = 0L; v.exaLastError = "" }
+        v.exaKey = key.trim()
+        promise.resolve(true)
+    }
+
+    // Tavily search key from Settings (Dec 21). Empty = not used (Exa, then DuckDuckGo).
+    @ReactMethod
+    fun setTavilyKey(key: String, promise: Promise) {
+        val v = com.techfactchecker.app.domain.WebValidator
+        if (v.tavilyKey != key.trim()) { v.tavilyFailedUntil = 0L; v.tavilyLastError = "" }
+        v.tavilyKey = key.trim()
         promise.resolve(true)
     }
 
@@ -759,7 +772,9 @@ class TechFactCheckerModule(private val reactContext: ReactApplicationContext) :
                 lastSearchHealth = engineCounts.entries.joinToString(" ") { it.key + "=" + it.value } +
                     " hits=" + searchHits + " blocked=" + failedQueries.size + (if (retried > 0) " retried=$retried" else "") +
                     // Nov 29: why a backup engine was used instead of Exa.
-                    (if (WebValidator.lastExaFailure.isNotBlank()) " exa_failed=[" + WebValidator.lastExaFailure + "]" else "")
+                    (if (WebValidator.lastExaFailure.isNotBlank()) " exa_failed=[" + WebValidator.lastExaFailure + "]" else "") +
+                    // Dec 21: why DuckDuckGo ran instead of the Tavily backup.
+                    (if (WebValidator.lastTavilyFailure.isNotBlank()) " tavily_failed=[" + WebValidator.lastTavilyFailure + "]" else "")
                 FlowLog.i("search: " + lastSearchHealth)
 
                 // Scrape page text once, for the best few results overall. Doing

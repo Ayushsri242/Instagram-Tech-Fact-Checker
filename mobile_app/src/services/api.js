@@ -60,6 +60,12 @@ let lastSearchBlocked = false;
 // line carries Exa's HTTP code). Nothing for timeouts or no internet: there is nothing to act on.
 export const exaNotice = (health) => {
   const code = (String(health || '').match(/exa_failed=\[[^\]]*?HTTP (401|402|403|429)/) || [])[1];
+  // Dec 21: the Tavily backup answered, so the check still had web search; say only what to fix.
+  if (code && /tavily=[1-9]/.test(String(health || ''))) {
+    return code === '401' || code === '403'
+      ? 'Exa did not accept your key; this check used the Tavily backup search. Check the Exa key in Settings.'
+      : 'Your Exa search limit is used up; this check used the Tavily backup search.';
+  }
   if (code === '402') return 'Your Exa search limit is used up, so this check had little or no web search. Add another Exa key in Settings, or wait for your Exa credits to reset.';
   if (code === '429') return 'Exa is limiting your searches right now, so this check had little or no web search. Wait a bit and check again, or use another Exa key in Settings.';
   if (code === '401' || code === '403') return 'Exa did not accept your key, so this check had little or no web search. Check the key in Settings.';

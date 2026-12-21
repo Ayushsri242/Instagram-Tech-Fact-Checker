@@ -4,6 +4,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.techfactchecker.app.data.model.EvidenceSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import android.util.Log
 import okhttp3.OkHttpClient
@@ -46,6 +47,17 @@ class WebValidator {
         // (the app tells the user when it is the Exa limit).
         @Volatile
         var exaLastError: String = ""
+        // Dec 21: Tavily search key from Settings; blank = not used. The backup after Exa, before
+        // DuckDuckGo (on 21 saved queries: official site found as often as Exa when searching one
+        // site, never blocked, while DuckDuckGo was blocked on every one from the laptop).
+        @Volatile
+        var tavilyKey: String = ""
+        @Volatile
+        var tavilyFailedUntil: Long = 0L
+        @Volatile
+        var lastTavilyFailure: String = ""
+        @Volatile
+        var tavilyLastError: String = ""
         @Volatile
         var ddgBlockedUntil: Long = 0L
         @Volatile
@@ -231,11 +243,28 @@ class WebValidator {
         // searches and Bing degrades them; on the laptop's 37 dev posts Exa cut
         // "couldn't verify" from 14 to 8. Exa returns page text with each hit.
         if (exaKey.isNotBlank() && now >= exaFailedUntil) {
-            val exa = searchExa(query, maxResults)
+            var exa = searchExa(query, maxResults)
+            // Dec 21: one error used to send every search to the backup engines for 5 minutes, even a
+            // one-second network glitch (47 checks on Sheets 12-18 ran in that pause). Now by cause:
+            //   402 credits used up / 401-403 key refused -> Exa off for 6 h (a new key in Settings
+            //       turns it back on); retrying only spends time.
+            //   429 too fast -> wait 1.5 s and try once more; still limited -> 30 s pause.
+            //   timeout, no internet, server error -> try once more after 2 s; still failing -> 60 s.
+            val code = Regex("^HTTP (\\d{3})").find(lastExaFailure)?.groupValues?.get(1)?.toIntOrNull()
+            val keyProblem = code == 401 || code == 402 || code == 403
+            if (exa == null && !keyProblem) {
+                delay(if (code == 429) 1_500L else 2_000L)
+                exa = searchExa(query, maxResults)
+            }
             if (exa != null) { lastExaFailure = ""; return SearchOutcome(exa, "exa", false) }
-            exaFailedUntil = now + 5 * 60_000L
+            val pauseMs = when {
+                keyProblem -> 6 * 3_600_000L
+                code == 429 -> 30_000L
+                else -> 60_000L
+            }
+            exaFailedUntil = System.currentTimeMillis() + pauseMs
             exaLastError = lastExaFailure
-            Log.w("WebValidator", "Exa failed (" + lastExaFailure + ") - backup engines for 5 min")
+            Log.w("WebValidator", "Exa failed (" + lastExaFailure + ") - backup engines for " + (pauseMs / 1000) + " s")
         } else {
             lastExaFailure = if (exaKey.isBlank()) "no Exa key saved"
                 else exaLastError + " (cooling down, " + ((exaFailedUntil - now) / 1000) + "s left)"
@@ -245,6 +274,28 @@ class WebValidator {
         // own pages (without it the card's official-page searches returned random sites).
         val siteDomain = query.substringAfter(" ||exa:", "").split(";")
             .firstOrNull { it.trim().startsWith("domains=") }?.substringAfter("domains=")?.split(",")?.firstOrNull()?.trim()
+        // Dec 21: Tavily next, same handling of errors as Exa. 401 bad key, 432/433 credits used up ->
+        // off for 6 h (a new key in Settings turns it back on); 429 -> retry after 1.5 s; else after 2 s.
+        if (tavilyKey.isNotBlank() && System.currentTimeMillis() >= tavilyFailedUntil) {
+            var tav = searchTavily(query, maxResults)
+            val tcode = Regex("^HTTP (\\d{3})").find(lastTavilyFailure)?.groupValues?.get(1)?.toIntOrNull()
+            val tKeyProblem = tcode == 401 || tcode == 403 || tcode == 432 || tcode == 433
+            if (tav == null && !tKeyProblem) {
+                delay(if (tcode == 429) 1_500L else 2_000L)
+                tav = searchTavily(query, maxResults)
+            }
+            if (tav != null) { lastTavilyFailure = ""; return SearchOutcome(tav, "tavily", false) }
+            val tPauseMs = when {
+                tKeyProblem -> 6 * 3_600_000L
+                tcode == 429 -> 30_000L
+                else -> 60_000L
+            }
+            tavilyFailedUntil = System.currentTimeMillis() + tPauseMs
+            tavilyLastError = lastTavilyFailure
+            Log.w("WebValidator", "Tavily failed (" + lastTavilyFailure + ") - DuckDuckGo for " + (tPauseMs / 1000) + " s")
+        } else if (tavilyKey.isNotBlank()) {
+            lastTavilyFailure = tavilyLastError + " (cooling down, " + ((tavilyFailedUntil - System.currentTimeMillis()) / 1000) + "s left)"
+        }
         val query = query.substringBefore(" ||exa:") + (if (!siteDomain.isNullOrBlank()) " site:$siteDomain" else "")
         if (now >= ddgBlockedUntil) {
             val ddg = searchDuckDuckGoChecked(query, maxResults)
@@ -336,6 +387,57 @@ class WebValidator {
         } catch (e: Exception) {
             // e.g. "SocketTimeoutException: timeout" or "UnknownHostException" (no internet).
             lastExaFailure = e.javaClass.simpleName + ": " + (e.message ?: "").take(100)
+            null
+        }
+    }
+
+    /** Tavily search: results with page text, or null on any failure (then DuckDuckGo runs). */
+    private suspend fun searchTavily(query: String, maxResults: Int): List<EvidenceSource>? = withContext(Dispatchers.IO) {
+        try {
+            val body = org.json.JSONObject()
+                .put("query", query.substringBefore(" ||exa:").trim())
+                .put("max_results", maxResults)
+                .put("search_depth", "basic")
+                // Full page text at no extra cost: the judge quotes pages, a short snippet rarely holds the fact.
+                .put("include_raw_content", true)
+            // The same recipe filters Exa gets: domains=a.com,b.com;category=news;since=<days>
+            val filters = query.substringAfter(" ||exa:", "").split(";").associate { it.substringBefore("=").trim() to it.substringAfter("=", "").trim() }
+            filters["domains"]?.takeIf { it.isNotBlank() }?.let { body.put("include_domains", org.json.JSONArray(it.split(","))) }
+            if (filters["category"] == "news") {
+                body.put("topic", "news")
+                filters["since"]?.toIntOrNull()?.let { body.put("days", it) }
+            }
+            val conn = (java.net.URL("https://api.tavily.com/search").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer " + tavilyKey)
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (conn.responseCode != 200) {
+                val err = try { conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" } catch (e: Exception) { "" }
+                lastTavilyFailure = "HTTP " + conn.responseCode + ": " + err.replace(Regex("\\s+"), " ").take(120)
+                conn.disconnect(); return@withContext null
+            }
+            val json = org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            conn.disconnect()
+            val arr = json.optJSONArray("results") ?: run { lastTavilyFailure = "answer had no results field"; return@withContext null }
+            (0 until arr.length()).map { i ->
+                val r = arr.getJSONObject(i)
+                val raw = if (r.isNull("raw_content")) "" else r.optString("raw_content", "")
+                val text = raw.ifBlank { r.optString("content", "") }
+                EvidenceSource(
+                    title = r.optString("title", "").ifBlank { r.optString("url") },
+                    url = r.optString("url"),
+                    snippet = r.optString("content", "").ifBlank { text }.take(300).replace(Regex("\\s+"), " "),
+                    pagePreview = text.take(2500)
+                )
+            // Tavily sometimes lists its own site as a result (2 of 21 test queries).
+            }.filter { it.url.startsWith("http") && !it.url.contains("tavily.com") }
+        } catch (e: Exception) {
+            lastTavilyFailure = e.javaClass.simpleName + ": " + (e.message ?: "").take(100)
             null
         }
     }

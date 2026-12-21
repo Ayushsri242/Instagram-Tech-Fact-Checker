@@ -3,7 +3,7 @@ import { View, Text, TextInput, StyleSheet, TouchableOpacity, SafeAreaView, Nati
 import * as FileSystem from 'expo-file-system';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors } from '../theme/colors';
-import { deleteGroqApiKey, getGroqApiKey, saveGroqApiKey, restoreGroqKeyFromBackup, getExaApiKey, saveExaApiKey, deleteExaApiKey, getGithubToken, saveGithubToken, deleteGithubToken } from '../services/secrets';
+import { deleteGroqApiKey, getGroqApiKey, saveGroqApiKey, restoreGroqKeyFromBackup, getExaApiKey, saveExaApiKey, deleteExaApiKey, getTavilyApiKey, saveTavilyApiKey, deleteTavilyApiKey, getGithubToken, saveGithubToken, deleteGithubToken } from '../services/secrets';
 import { readRunLog, readOldRunLog, clearRunLog, RUN_LOG_PATH } from '../services/runlog';
 import { checkForUpdates, currentVersion } from '../services/updater';
 import { getShareLogs, setShareLogs } from '../services/remoteLog';
@@ -15,6 +15,8 @@ import WhatsNewModal from '../components/WhatsNewModal';
 const KEY_CHECKS = {
   Groq: (key) => ['https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + key } }],
   Exa: (key) => ['https://api.exa.ai/search', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': key }, body: JSON.stringify({ query: 'exa search', numResults: 1 }) }],
+  // Dec 21: Tavily's usage page answers 200 for a good key and spends no credit.
+  Tavily: (key) => ['https://api.tavily.com/usage', { headers: { Authorization: 'Bearer ' + key } }],
 };
 const checkKey = async (service, key) => {
   if (/\s/.test(key)) return 'rejected';
@@ -74,6 +76,17 @@ export default function SettingsScreen({ navigation }) {
     setHasExaKey(true);
   };
   const removeExa = async () => { await deleteExaApiKey(); setHasExaKey(false); setExaKey(''); };
+  // Dec 21: Tavily, the backup search when Exa fails or runs out.
+  const [tavilyKey, setTavilyKey] = useState('');
+  const [hasTavilyKey, setHasTavilyKey] = useState(false);
+  useEffect(() => { getTavilyApiKey().then((k) => { setHasTavilyKey(Boolean(k)); setTavilyKey(k || ''); }).catch(() => {}); }, []);
+  const saveTavily = async () => {
+    const key = tavilyKey.trim();
+    if (!key || !(await shouldSaveKey('Tavily', key))) return;
+    await saveTavilyApiKey(key);
+    setHasTavilyKey(true);
+  };
+  const removeTavily = async () => { await deleteTavilyApiKey(); setHasTavilyKey(false); setTavilyKey(''); };
   // GitHub token (Nov 25): optional; 5,000 GitHub lookups an hour instead of 60.
   const [ghToken, setGhToken] = useState('');
   const [hasGhToken, setHasGhToken] = useState(false);
@@ -292,6 +305,38 @@ export default function SettingsScreen({ navigation }) {
             </TouchableOpacity>
             {hasExaKey && (
               <TouchableOpacity style={styles.deleteBtn} onPress={removeExa}>
+                <Text style={styles.btnText}>Delete</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.title}>Tavily Search Key (optional)</Text>
+          <Text style={styles.desc}>
+            Backup search when Exa fails or its credits run out, instead of DuckDuckGo,
+            which often blocks the app. Free at app.tavily.com (1,000 searches a month).
+          </Text>
+          <TextInput
+            style={styles.input}
+            value={tavilyKey}
+            onChangeText={setTavilyKey}
+            placeholder="Tavily API key (tvly-...)"
+            placeholderTextColor={colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            selectTextOnFocus
+            autoComplete="off"
+            importantForAutofill="no"
+          />
+          <Text style={styles.keyStatus}>Status: {hasTavilyKey ? 'Saved on device' : 'Not saved'}</Text>
+          <View style={styles.buttonRow}>
+            <TouchableOpacity style={styles.downloadBtn} onPress={saveTavily}>
+              <Text style={styles.btnText}>Save Key</Text>
+            </TouchableOpacity>
+            {hasTavilyKey && (
+              <TouchableOpacity style={styles.deleteBtn} onPress={removeTavily}>
                 <Text style={styles.btnText}>Delete</Text>
               </TouchableOpacity>
             )}

@@ -61,7 +61,19 @@ const pushExaKey = async (key) => {
 export const getExaApiKey = () => SecureStore.getItemAsync(EXA_API_KEY);
 export const saveExaApiKey = async (key) => { await SecureStore.setItemAsync(EXA_API_KEY, key.trim()); await pushExaKey(key.trim()); };
 export const deleteExaApiKey = async () => { await SecureStore.deleteItemAsync(EXA_API_KEY); await pushExaKey(''); };
-export const loadExaKeyIntoNative = async () => pushExaKey(await getExaApiKey());
+// Dec 21: Tavily search key, the backup when Exa fails or runs out (before DuckDuckGo). Optional.
+const TAVILY_API_KEY = 'tavily_api_key';
+const pushTavilyKey = async (key) => {
+  try { if (TechFactChecker?.setTavilyKey) await TechFactChecker.setTavilyKey(key || ''); } catch (e) { /* older native build */ }
+};
+export const getTavilyApiKey = () => SecureStore.getItemAsync(TAVILY_API_KEY);
+export const saveTavilyApiKey = async (key) => { await SecureStore.setItemAsync(TAVILY_API_KEY, key.trim()); await pushTavilyKey(key.trim()); };
+export const deleteTavilyApiKey = async () => { await SecureStore.deleteItemAsync(TAVILY_API_KEY); await pushTavilyKey(''); };
+// Both search keys go to the native search before every check (the name is kept: api.js calls it).
+export const loadExaKeyIntoNative = async () => {
+  await pushExaKey(await getExaApiKey());
+  await pushTavilyKey(await getTavilyApiKey());
+};
 
 // GitHub token (Nov 25): optional, read-only, lifts GitHub's 60 lookups an hour
 // to 5,000. Kept on the device only; never in the app's code or the APK.
