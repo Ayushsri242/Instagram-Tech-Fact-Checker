@@ -597,6 +597,8 @@ let keyTag = null;
 let usageByKey = null;
 export const keyTagOf = (apiKey) => String(apiKey || '').trim().slice(-4);
 let runTokens = {};
+// Dec 21: Groq answers per model per run, so "checks left" can come from Groq's own requests-left count.
+let runRequests = {};
 
 const loadUsage = async () => {
   if (usageByModel) return;
@@ -647,6 +649,7 @@ const recordUsage = async (model, usage, job) => {
   const output = Number(usage.completion_tokens || 0);
   const counted = Math.max(0, input + output - cached);
   const key = shortModel(model);
+  runRequests[key] = (runRequests[key] || 0) + 1;
   // This run's own tally, for the CSV.
   const r = runTokens[job] || (runTokens[job] = { model: key, input: 0, output: 0, cached: 0 });
   r.model = key;
@@ -668,7 +671,8 @@ const calibrateDaily = async (model, data) => {
   if (!m) return;
   await loadUsage();
   const key = shortModel(model);
-  usageByModel[key] = { log: [[Date.now(), Number(m[2])]], limit: Number(m[1]) };
+  // confirmedAt: Groq itself stated the daily figure, so for 24 h the token count can be trusted.
+  usageByModel[key] = { log: [[Date.now(), Number(m[2])]], limit: Number(m[1]), confirmedAt: Date.now(), perCheck: (usageByModel[key] || {}).perCheck };
   await saveUsage();
 };
 
@@ -678,6 +682,9 @@ const usedToday = (rec, now = Date.now()) =>
 
 // Dec 18: what one check costs each model (median of 62 checks, Sheets 15-17: Reader 8k, Judge 15k).
 export const CHECK_NEEDS = { 'qwen3.8-27b': 8000, 'gpt-oss-120b': 15000 };
+// Dec 21: Groq requests one check takes, until the app has measured its own (median of the last 10).
+const CHECK_REQUESTS = { 'qwen3.8-27b': 2, 'gpt-oss-120b': 8 };
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 
 // Home's usage bar: what is LEFT today for the key in use, per model, and how many checks that is
 // (a check needs both models, so the lower one counts). `tag` = the key now saved in Settings.
@@ -689,12 +696,25 @@ export const usageSummary = (limits, tag = null, now = Date.now()) => {
   const parked = ((limits.usageByKey || {})[tag]) || {};
   const usage = sameKey ? (limits.usage || {}) : (parked.usage || {});
   const byModel = sameKey ? (limits.byModel || {}) : (parked.byModel || {});
+  // Dec 21: the bar showed "Judge 0 / 200k left" while Groq kept answering: Groq does not report
+  // tokens per day, and the app's own count can be wrong (old limit, key swaps). Groq DOES report
+  // requests left per day (100 per model per key), after every call. So requests lead; the token
+  // count only limits "checks left" when Groq itself stated the daily figure in the last 24 h.
   const models = Object.keys(LIMIT_LABELS).map((model) => {
     const rec = usage[model];
     const limit = (rec && rec.limit) || DAILY_TOKEN_LIMIT;
     const left = Math.max(0, limit - usedToday(rec, now));
-    return { model, label: LIMIT_LABELS[model], left, limit, frac: left / limit,
-      checks: Math.floor(left / CHECK_NEEDS[model]), known: Boolean(rec) };
+    const st = limitState(byModel[model], now);
+    const reqLimit = st && st.reqLimit ? st.reqLimit : null;
+    const reqLeft = st && st.reqLeft !== null && reqLimit ? Math.max(0, st.reqLeft) : null;
+    const perCheck = rec && rec.perCheck && rec.perCheck.length ? Math.max(1, median(rec.perCheck)) : CHECK_REQUESTS[model];
+    const tokConfirmed = Boolean(rec && rec.confirmedAt && now - rec.confirmedAt < DAY_MS);
+    const byReq = reqLeft !== null ? Math.floor(reqLeft / perCheck) : null;
+    const byTok = Math.floor(left / CHECK_NEEDS[model]);
+    const checks = byReq !== null ? (tokConfirmed ? Math.min(byReq, byTok) : byReq) : byTok;
+    return { model, label: LIMIT_LABELS[model], left, limit, tokFrac: left / limit, tokConfirmed,
+      reqLeft, reqLimit, perCheck, frac: reqLimit ? reqLeft / reqLimit : left / limit,
+      checks, known: Boolean(rec) || reqLeft !== null };
   });
   const lowest = models.reduce((a, b) => (b.frac < a.frac ? b : a));
   let minute = null;
@@ -709,14 +729,30 @@ export const usageSummary = (limits, tag = null, now = Date.now()) => {
 };
 export const formatTokens = (v) => shortCount(Math.round(v));
 
-export const resetRunTokens = () => { runTokens = {}; };
+export const resetRunTokens = () => { runTokens = {}; runRequests = {}; };
+
+// Dec 21: after a finished check, keep how many Groq requests each model took (last 10 checks), so
+// "checks left" = requests left / requests per check. Saved with the key's usage record.
+const noteCheckRequests = async () => {
+  try {
+    await loadUsage();
+    for (const [model, n] of Object.entries(runRequests)) {
+      const rec = usageByModel[model] || (usageByModel[model] = { log: [], limit: DAILY_TOKEN_LIMIT });
+      rec.perCheck = [...(rec.perCheck || []), n].slice(-10);
+    }
+    await saveUsage();
+  } catch (e) {
+    // a display aid; never break a check over it
+  }
+};
 // "extract=qwen3.8-27b in=5210 out=840 cached=0; verdict=gpt-oss-120b ...; total=13350"
 const describeRunTokens = () => {
   const parts = Object.entries(runTokens).map(([job, r]) =>
     job + '=' + r.model + ' in=' + r.input + ' out=' + r.output + ' cached=' + r.cached);
   if (!parts.length) return '';
   const total = Object.values(runTokens).reduce((s, r) => s + r.input + r.output - r.cached, 0);
-  return parts.join('; ') + '; total=' + total;
+  const reqs = Object.entries(runRequests).map(([m, n]) => m + '=' + n).join(' ');
+  return parts.join('; ') + '; total=' + total + (reqs ? '; requests ' + reqs : '');
 };
 
 // One guarded call for every job. A reply only counts if it is usable: for
@@ -3995,6 +4031,7 @@ export const analyzeReelApi = async (url) => {
     }
   }
   if (cardResult) log('CARD', { verdict: cardResult.verdict, ms: cardResult.ms, items: (cardResult.items || []).map((i) => i.name + ': ' + i.verdict) });
+  await noteCheckRequests();
 
   await logRun({
     timestamp: new Date().toISOString(),

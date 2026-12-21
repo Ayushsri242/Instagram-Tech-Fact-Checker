@@ -33,11 +33,19 @@ export default function UsageBar({ summary }) {
       {!open && minuteBusy && <Text style={styles.note}>Groq's per-minute limit is busy: the next step may wait up to a minute.</Text>}
       {open && (
         <View style={{ marginTop: 8 }}>
+          {/* Dec 21: requests left come from Groq itself; the token figure is the app's own count. */}
           {models.map((m) => (
-            <View key={m.model} style={styles.detail}>
-              <Text style={styles.name}>{m.label}</Text>
-              <View style={{ flex: 1, marginHorizontal: 8 }}><Bar frac={m.frac} height={5} /></View>
-              <Text style={styles.num}>{formatTokens(m.left)} / {formatTokens(m.limit)} left</Text>
+            <View key={m.model}>
+              <View style={styles.detail}>
+                <Text style={styles.name}>{m.label}</Text>
+                <View style={{ flex: 1, marginHorizontal: 8 }}><Bar frac={m.frac} height={5} /></View>
+                <Text style={styles.num}>
+                  {m.reqLimit ? m.reqLeft + ' / ' + m.reqLimit + ' requests' : formatTokens(m.left) + ' / ' + formatTokens(m.limit) + ' left'}
+                </Text>
+              </View>
+              <Text style={styles.sub}>
+                {'≈ ' + formatTokens(m.left) + ' tokens left today' + (m.tokConfirmed ? ' (stated by Groq)' : ' (app\'s own count, may be off)') + ' · ~' + m.perCheck + ' requests a check'}
+              </Text>
             </View>
           ))}
           {!!minute && (
@@ -47,8 +55,8 @@ export default function UsageBar({ summary }) {
               <Text style={styles.num}>{formatTokens(minute.left)} / {formatTokens(minute.limit)}</Text>
             </View>
           )}
-          <Text style={styles.note}>A check uses about 8k Reader and 15k Judge tokens. The daily limit frees up gradually over 24 h.</Text>
-          <Text style={styles.note}>Groq does not report the daily amount; the app counts it and corrects it whenever Groq states it. Keys from the same Groq account share one limit.</Text>
+          <Text style={styles.note}>Requests left are Groq's own figure (100 a day per model). Groq does not report tokens per day, so that is the app's count, corrected whenever Groq states it. Limits free up gradually over 24 h.</Text>
+          <Text style={styles.note}>Keys from the same Groq account share one limit.</Text>
           {!!keyTag && <Text style={styles.note}>Key in use: ••••{keyTag}</Text>}
         </View>
       )}
@@ -66,4 +74,5 @@ const styles = StyleSheet.create({
   name: { color: colors.textSecondary, fontSize: 12, width: 78 },
   num: { color: colors.textSecondary, fontSize: 11.5, minWidth: 92, textAlign: 'right' },
   note: { color: colors.textMuted, fontSize: 11.5, marginTop: 6, lineHeight: 16 },
+  sub: { color: colors.textMuted, fontSize: 11, marginTop: 2, marginLeft: 78 },
 });
