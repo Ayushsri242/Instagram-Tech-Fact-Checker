@@ -15,6 +15,7 @@ import { findCatches } from './catch';
 import { limitLinesFirst, limitLines, ownBrandPage, limitLinesOn, postLimitLines, limitsNearValues, FREE_PROMISE, COST_LINE, oldLimits } from './limitLines';
 import { officialSpec, sourceKind, postShingles, echoShare, ACHIEVEMENT } from './sources';
 import { dropUnstatedPromises } from './valueEvidence';
+import { onlyInHashtag, screenSlogans, productBySlogan, renameSubject, withoutSlogans, unprovenSlogan } from './hashtagSubject';
 import { toolVerdict, oppVerdict, matchesOfferSource, decideVerdict, uncheckedPromises } from './card_verdict';
 
 const { TechFactChecker } = NativeModules;
@@ -672,7 +673,19 @@ const calibrateDaily = async (model, data) => {
   await loadUsage();
   const key = shortModel(model);
   // confirmedAt: Groq itself stated the daily figure, so for 24 h the token count can be trusted.
-  usageByModel[key] = { log: [[Date.now(), Number(m[2])]], limit: Number(m[1]), confirmedAt: Date.now(), perCheck: (usageByModel[key] || {}).perCheck };
+  // Dec 22: the old record put Groq's whole "Used" on one entry stamped now, so the bar stayed at
+  // "0 left" for a full 24 h, while Groq's window rolls and frees older use sooner (a new day still
+  // showed no checks). Now the app's own entries keep their times and are scaled to Groq's figure;
+  // with no entries, the amount is dated so it frees when Groq says ("try again in 7m21s").
+  const now = Date.now();
+  const old = usageByModel[key] || {};
+  const log = (old.log || []).filter(([t]) => now - t < DAY_MS);
+  const sum = log.reduce((s, [, n]) => s + n, 0);
+  const used = Number(m[2]);
+  const wait = msg.match(/try again in\s+(?:(\d+)h)?(?:(\d+)m)?([\d.]+)?s?/i);
+  const waitMs = wait ? ((+wait[1] || 0) * 3600 + (+wait[2] || 0) * 60 + (+wait[3] || 0)) * 1000 : 0;
+  const scaled = sum > 0 ? log.map(([t, n]) => [t, Math.round((n * used) / sum)]) : [[now - DAY_MS + Math.max(waitMs, 60000), used]];
+  usageByModel[key] = { log: scaled, limit: Number(m[1]), confirmedAt: now, perCheck: old.perCheck };
   await saveUsage();
 };
 
@@ -711,7 +724,9 @@ export const usageSummary = (limits, tag = null, now = Date.now()) => {
     const tokConfirmed = Boolean(rec && rec.confirmedAt && now - rec.confirmedAt < DAY_MS);
     const byReq = reqLeft !== null ? Math.floor(reqLeft / perCheck) : null;
     const byTok = Math.floor(left / CHECK_NEEDS[model]);
-    const checks = byReq !== null ? (tokConfirmed ? Math.min(byReq, byTok) : byReq) : byTok;
+    // Dec 22: Groq's refusals on Sheet20 said "tokens per day (TPD): Limit 200000" (8 checks): the token
+    // limit is real, and it ran out before the 100 requests. Both count; the lower one decides.
+    const checks = byReq !== null ? Math.min(byReq, byTok) : byTok;
     return { model, label: LIMIT_LABELS[model], left, limit, tokFrac: left / limit, tokConfirmed,
       reqLeft, reqLimit, perCheck, frac: reqLimit ? reqLeft / reqLimit : left / limit,
       checks, known: Boolean(rec) || reqLeft !== null };
@@ -3561,7 +3576,7 @@ export const analyzeReelApi = async (url) => {
     const subj = tl.find((t) => String(t.role || '').toLowerCase() !== 'mention');
     if (hit && String(hit.role || '').toLowerCase() === 'mention' && subj) claimsData.tech_name = subj.name;
   }
-  const modelTechName = claimsData.tech_name;
+  let modelTechName = claimsData.tech_name;
   log('STAGE 1 CLAIMS', claimsData);
   // Money / side-hustle posts are checked differently - see moneyPost().
   const money = moneyPost(claimsData, [media.caption, ocrText, transcript].join(' '), media.caption || '', transcript);
@@ -3583,17 +3598,16 @@ export const analyzeReelApi = async (url) => {
     (claimsData.tools || []).some((t) => t && ((t.github_repo && t.github_repo !== 'null') || t.pip_command)) ||
     printedGithubSlugs(ocrText).length > 0 ||
     /\b(?:pip3?|npm|brew|cargo)\s+install\b|\bnpm i\b/i.test(ocrText + ' ' + transcript);
-  if (claimsData.post_topic === 'other' && !codeSaysTech) {
-    const note = 'Not a tech post. Assay checks tech tools, AI and tech news, and side-hustle claims; this post is about something else, so no verdict was given.';
-    log('NOT TECH', { model: claimsData.tech_name });
+  // End the check here with a note and no report (nothing judged, no more tokens spent).
+  const stopWith = async (verdict, title, note, extra = {}) => {
     await logRun({
       timestamp: new Date().toISOString(),
       shortcode: (String(url).match(/(?:reel|p)\/([A-Za-z0-9_-]+)/) || [])[1] || url,
       url: String(url),
-      verdict: 'NOT_TECH',
-      techName: claimsData.tech_name,
-      title: 'Not a tech post',
-      postMode: 'other',
+      verdict,
+      techName: modelTechName,
+      title,
+      postMode: extra.notTech ? 'other' : 'tech',
       ocrChars: ocrText.length,
       speechChars: transcript.length,
       captionChars: (media.caption || '').length,
@@ -3606,13 +3620,14 @@ export const analyzeReelApi = async (url) => {
       durationMs: Date.now() - runStartedAt,
       models: describeModelsUsed(),
       tokens: describeRunTokens(),
+      subjectWhy: extra.why || '',
     });
     return {
       ...media,
       sourceUrl: media.sourceUrl || url,
-      techName: 'Not a tech post',
-      verdict: 'NOT_TECH',
-      notTech: true,
+      techName: title,
+      verdict,
+      ...(extra.notTech ? { notTech: true } : {}),
       factualReality: note,
       report: null,
       confidenceScore: null,
@@ -3620,6 +3635,27 @@ export const analyzeReelApi = async (url) => {
       claims: [],
       sources: [],
     };
+  };
+  if (claimsData.post_topic === 'other' && !codeSaysTech) {
+    log('NOT TECH', { model: claimsData.tech_name });
+    return stopWith('NOT_TECH', 'Not a tech post', 'Not a tech post. Assay checks tech tools, AI and tech news, and side-hustle claims; this post is about something else, so no verdict was given.', { notTech: true });
+  }
+  // Dec 22: the tool's name is only a hashtag (#claude on a Freebuff reel): find the product by the slogan on
+  // screen, or say the tool was not identified. Never fact-check the hashtag. See hashtagSubject.js.
+  let bySlogan = null;
+  let sloganRows = [];
+  if (!money && !news && !listPost && subjectTools(claimsData).length === 1 && onlyInHashtag(modelTechName, [media.caption, ocrText, transcript].join(' '))) {
+    const slogans = screenSlogans(claimsData, ocrText, media.caption);
+    sloganRows = slogans.length ? await TechFactChecker.gatherEvidence([slogans.join('. ')]).catch(() => []) : [];
+    const found = productBySlogan(sloganRows, slogans);
+    bySlogan = { was: modelTechName, slogans, found };
+    log('NAME ONLY IN HASHTAG', bySlogan);
+    // Judged anyway, "this tool is free, unlimited" was "supported" by other companies' pages (test run: TRUE).
+    if (!found) {
+      return stopWith('UNVERIFIED', 'Tool not identified', `This post never says which tool it shows. "${modelTechName}" is only in its hashtags, which creators often add for reach, so no verdict was given.`, { why: `"${modelTechName}" is only a hashtag; no product found by the slogan on screen` });
+    }
+    if (flatKey(found.name) !== flatKey(modelTechName)) claimsData = renameSubject(claimsData, modelTechName, found);
+    modelTechName = claimsData.tech_name;
   }
   const queries = money
     ? moneyQueries(platforms, claimsData, [media.caption, ocrText, transcript].join(' '))
@@ -3686,7 +3722,8 @@ export const analyzeReelApi = async (url) => {
   log('STAGE 2 STRUCTURED', structured.map((r) => ({ title: r.title, url: r.url, snippet: r.snippet })));
   // Structured rows lead: they are authoritative and short, so they survive the
   // token trim that drops the tail of the search results.
-  let evidence = [...structured, ...searched];
+  let evidence = [...structured, ...sloganRows, ...searched];
+  if (bySlogan) evidence = withoutSlogans(evidence, bySlogan.slogans);
   log('STAGE 2 EVIDENCE', {
     count: evidence.length,
     withPageContext: evidence.filter((e) => (e.pagePreview || '').length > 0).length,
@@ -3721,6 +3758,8 @@ export const analyzeReelApi = async (url) => {
     // The event is the subject, not a product it mentions (the PHP run was titled "WordPress").
     : news
     ? { name: modelTechName || undefined, why: 'news post: titled from the event' }
+    : bySlogan
+    ? { name: modelTechName, slug: bySlogan.found.repo || undefined, why: `"${bySlogan.was}" is only a hashtag; found by the slogan on screen` }
     : pickSubject(claimsData.tech_name, evidence, ocrText, {
       author: media.author,
       caption: media.caption,
@@ -3845,7 +3884,7 @@ export const analyzeReelApi = async (url) => {
     }
     if (extraQs.length) {
       log('SECOND ROUND QUERIES', extraQs);
-      const extra = await TechFactChecker.gatherEvidence(extraQs).catch(() => []);
+      const extra = withoutSlogans(await TechFactChecker.gatherEvidence(extraQs).catch(() => []), bySlogan ? bySlogan.slogans : []);
       const seenUrls = new Set(evidence.map((e) => String(e.url || '').replace(/\/$/, '').toLowerCase()));
       const fresh = (extra || []).filter((e) => {
         const u = String(e.url || '').replace(/\/$/, '').toLowerCase();
@@ -4007,7 +4046,7 @@ export const analyzeReelApi = async (url) => {
   // Dec 4 (step 3) hype rule, Dec 5 headline step A and catch question: all decided in decideVerdict
   // (card_verdict.js), which records every step in card.decision.
   if (cardResult) {
-    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, modelV: normalized.verdictModel, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type, cardItems: cardResult.items };
+    const inputs = { cardV: cardResult.verdict, oldV: normalized.verdict, modelV: normalized.verdictModel, blockTrue: Boolean(cardResult.uncheckedOffer), checks: normalized.claimChecks, unchecked: uncheckedPromises(cardResult), cardType: cardResult.type, cardItems: cardResult.items, slogan: bySlogan ? unprovenSlogan(normalized.claimChecks, bySlogan.slogans) : null };
     let d = decideVerdict(inputs);
     // Catch question: a catch already on a read page that narrows a promise keeps the reel from a clean TRUE.
     // Dec 8: also on PARTIALLY_TRUE, so the user sees the catch (user: "PT with the right catch counts").

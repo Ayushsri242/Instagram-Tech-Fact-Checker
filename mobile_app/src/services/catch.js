@@ -45,12 +45,27 @@ export const weakQuote = (q) => {
   return '';
 };
 // The product's own page: fix 2's source kind, or a GitHub / Hugging Face repo path carrying its name.
-export const ownPage = (url, official, names) => {
+// Dec 22: the REPO (or its owner) must be the product, not a path that merely contains its name. A list repo,
+// awesome-llm-speech-to-speech, passed for "speech-to-speech" and its line about another tool ("Linux only")
+// was shown as the catch of an honest reel.
+const repoIs = (url, name) => {
+  const m = String(url || '').toLowerCase().match(/^https?:\/\/(?:www\.)?(?:github\.com|huggingface\.co)\/(?:(?:spaces|datasets|models)\/)?([^/?#]+)\/([^/?#]+)/);
+  const k = key(name);
+  if (!m || k.length < 4) return false;
+  const owner = key(m[1]), repo = key(m[2]);
+  return owner === k || repo === k || (repo.startsWith(k) && repo.length <= k.length + 8);
+};
+const siteIs = (url, name) => {
+  const label = key(host(url).replace(/^www\./i, '').split('.')[0]), k = key(name);
+  return k.length >= 4 && label.length >= 4 && (label === k || label.startsWith(k) || k.startsWith(label));
+};
+export const ownPage = (url, official, names, item = '') => {
+  const about = (n) => repoIs(url, n) || siteIs(url, n);
+  // A list post: another listed tool's page says nothing about this one (Freefall's README, "Windows and
+  // Linux are in preview", was shown as OpenSky's catch).
+  if (item && !about(item) && (names || []).some((n) => key(n) !== key(item) && about(n))) return false;
   if (official && sourceKind(url, official) === 'official') return true;
-  const u = String(url || '').toLowerCase();
-  if (!/^https?:\/\/(?:www\.)?(?:github\.com|huggingface\.co)\//.test(u)) return false;
-  const path = key(u.replace(/^https?:\/\/[^/]+/, ''));
-  return (names || []).map(key).filter((k) => k.length >= 4).some((k) => path.includes(k));
+  return (names || []).some((n) => repoIs(url, n));
 };
 const words = (s) => norm(s).split(' ').filter((w) => w.length >= 4);
 
@@ -120,7 +135,7 @@ export const findCatches = async ({ card, checks, rows, names, ask, official }) 
       const src = pass[Number(c.passage) - 1];
       const q = norm(c.quote);
       if (!p || !src || q.length < 8 || !norm(src.s).includes(q) || (!src.limit && !STRONG.test(String(c.quote))) || RATE_ONLY.test(String(c.quote))) continue;
-      if (weakQuote(c.quote) || !userLimit(c.quote) || !ownPage(src.url, official, names)) continue;
+      if (weakQuote(c.quote) || !userLimit(c.quote) || !ownPage(src.url, official, names, p.item)) continue;
       found.push({ promise: p.text, catch: String(c.catch || '').slice(0, 100), quote: String(c.quote), url: src.url });
     }
   } catch (e) {

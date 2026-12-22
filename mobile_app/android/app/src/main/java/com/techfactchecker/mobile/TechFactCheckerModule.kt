@@ -863,9 +863,23 @@ class TechFactCheckerModule(private val reactContext: ReactApplicationContext) :
                             .post(requestBody)
                             .build()
 
-                        val extractResponse = httpClient.newCall(extractRequest).execute()
+                        // Dec 22: Render answered "Too Many Requests" (HTTP 429, plain text) and the JSON parse
+                        // below crashed with "Value Too of type String"; the user was told "The AI gave an
+                        // unreadable answer". Now a busy or broken answer is retried once after 5 s, then
+                        // reported as the cloud reader being busy (the app says: try again in a minute).
+                        var extractResponse = httpClient.newCall(extractRequest).execute()
+                        if (extractResponse.code == 429 || extractResponse.code >= 500) {
+                            Log.w(TAG, "STEP 2c: Render HTTP=${extractResponse.code}, retrying once in 5 s")
+                            extractResponse.close()
+                            kotlinx.coroutines.delay(5000)
+                            extractResponse = httpClient.newCall(extractRequest).execute()
+                        }
                         val responseBody = extractResponse.body?.string() ?: throw Exception("Empty response from video service")
                         Log.i(TAG, "STEP 2c: Render HTTP=${extractResponse.code}, responseBytes=${responseBody.length}")
+                        if (!extractResponse.isSuccessful && !responseBody.trimStart().startsWith("{")) {
+                            throw Exception(if (extractResponse.code == 429) "Cloud reader busy (too many requests), try again in a minute"
+                                else "Cloud reader answered HTTP " + extractResponse.code)
+                        }
                         Log.d(TAG, "STEP 2d: Render response preview=${responseBody.take(200)}")
 
                         val responseJson = JSONObject(responseBody)

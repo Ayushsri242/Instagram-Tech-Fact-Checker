@@ -380,7 +380,7 @@ export const uncheckedPromises = (card) => {
 // trace shows which rule set the verdict (stage audit: 9 of 11 right reels were right by luck,
 // and nothing recorded which rule decided). Same order and rules as before; a card that crashed
 // ('ERROR') now counts as "could not check" instead of becoming the verdict.
-export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null, cardItems = null }) => {
+export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, checks = [], catches = null, unchecked = [], cardType = null, cardItems = null, slogan = null }) => {
   const card = cardV === 'ERROR' ? null : cardV;
   let v = combineVerdicts(card, oldV, blockTrue);
   const steps = [{ rule: OPEN(card) ? 'old-flow' : 'card', to: v, why: `card=${cardV || '-'} old=${oldV || '-'}${blockTrue ? ' (unchecked offer)' : ''}` }];
@@ -402,7 +402,8 @@ export const decideVerdict = ({ cardV, oldV, modelV = null, blockTrue = false, c
   // "free certificate" is a $125 exam, labelled MISLEADING, came out TRUE). Saved runs: only DgK7 changes. Tools not
   // included (~12 tool reels, mostly unlabelled).
   if (v === 'TRUE' && card === 'TRUE' && ['opportunity', 'gig', 'gig_list'].includes(cardType) && ['PARTIALLY_TRUE', 'HYPE', 'MISLEADING'].includes(oldV)) set('other-claims', 'PARTIALLY_TRUE', `card questions confirmed, other claims not (claim check: ${oldV})`);
-  const head = v === 'TRUE' ? unconfirmedHeadline(checks) : null;
+  // Dec 22: slogan = the unconfirmed line on screen of a post whose tool was found by that line (hashtagSubject.js).
+  const head = v === 'TRUE' ? unconfirmedHeadline(checks) || slogan : null;
   if (head) set('headline', 'PARTIALLY_TRUE', 'main claim could not be confirmed: ' + head);
   if (v === 'TRUE' && catches && catches.length) set('catch', 'PARTIALLY_TRUE', catches.map((c) => c.catch).join('; '));
   // Dec 16: the card asks only its own questions (free, licence, pay ...), so its TRUE does not answer the claim

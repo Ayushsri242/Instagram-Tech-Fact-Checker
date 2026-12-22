@@ -156,7 +156,10 @@ export default function ResultScreen({ route, navigation }) {
           </View>
           {/* No '@Creator' placeholder when the handle is unknown (Oct 13). */}
           <Text style={styles.authorText}>
-            {reel.author && !/^(creator|unknown)$/i.test(reel.author) ? '👤 @' + reel.author + ' • ' : ''}💰 {reel.pricingModel || 'Open Source'}
+            {/* Dec 22: a failed check showed "💰 Open Source" (the fallback when no price was read). The
+                price tag now shows only when the check actually read one. */}
+            {reel.author && !/^(creator|unknown)$/i.test(reel.author) ? '👤 @' + reel.author + (reel.pricingModel && !/^unknown$/i.test(reel.pricingModel) && !reel.failed ? ' • ' : '') : ''}
+            {reel.pricingModel && !/^unknown$/i.test(reel.pricingModel) && !reel.failed ? '💰 ' + reel.pricingModel : ''}
           </Text>
           {!!postLink && (
             <TouchableOpacity onPress={() => Linking.openURL(postLink).catch(() => {})}>
