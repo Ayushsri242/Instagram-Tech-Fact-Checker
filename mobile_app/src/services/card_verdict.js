@@ -25,8 +25,62 @@ const finalVerdict = (out, p, checks) => {
   return worst(out.map((x) => x.verdict));
 };
 
+// ---- Dec 23: before blaming the post for silence, read what it says ----
+// One item: the whole post speaks about it. A list: only its own promises and the sentences that name it,
+// so "paid plan" said about tool 3 never excuses tool 7.
+const sentencesOf = (t) => String(t || '').replace(/\s+/g, ' ').split(/[.!?]\s+|\s\|\s/);
+export const itemText = (reader, ctx) => {
+  const own = Object.values((reader && reader.promises) || {}).filter((v) => typeof v === 'string');
+  if (!ctx.isList) return [...own, ctx.postText || ''].join(' | ');
+  const name = String((reader && reader.name) || '').toLowerCase().trim();
+  return [...own, ...(name.length > 2 ? sentencesOf(ctx.postText).filter((x) => x.toLowerCase().includes(name)) : [])].join(' | ');
+};
+const wordsOf = (s) => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const FILLER = new Set('or and with on in of for the an to at least your you need needs needed require requires required installed recent running'.split(' '));
+// At least half of the official need's own words are in the text.
+export const namesNeed = (value, text) => {
+  const have = new Set(wordsOf(text));
+  const ws = [...new Set(wordsOf(value))].filter((w) => /[a-z]/.test(w) && w.length > 1 && !FILLER.has(w));
+  return ws.length > 0 && ws.filter((w) => have.has(w)).length * 2 >= ws.length;
+};
+const PAID_WORDS = /\bpaid (?:api )?(?:key|provider|plan|tier|subscription|account|service)s?\b|\b(?:pro|plus|max|premium)\b[^.!?|]{0,12}\b(?:subscription|plan)\b|\byour own (?:api )?key\b|\b(?:isn'?t|is not|aren'?t|are not|not) free\b|\bpay per (?:token|use)\b/gi;
+const NEGATED = /\b(?:no|not|without|never|zero|don'?t|doesn'?t|instead of|cancel(?:led)?|replaces?)\b[^.!?|]{0,25}$/i;
+export const saysPaid = (text) => [...String(text || '').matchAll(PAID_WORDS)].some((m) => !NEGATED.test(text.slice(Math.max(0, m.index - 40), m.index)));
+const PRICE = /[$₹€£]\s?(?:0*[1-9]|0?\.\d)/;
+const AMOUNT_PER = /\b\d[\d,.]*\s?(?:k|m|million|thousand)?\s+(?:free )?(?:tokens?|credits?|requests?|messages?|minutes?|hours?|images?|videos?|generations?|calls?)\b[^.!?|]{0,30}\b(?:day|daily|week|month)\b/i;
+export const statesLimit = (text) => sentencesOf(text).some((x) => AMOUNT_PER.test(x) && /\bfree\b|\blimit|\bquota\b|\ballowance\b|\bup to\b/i.test(x) && !/\bsav(?:e|es|ed|ing)\b/i.test(x));
+// "secret setting / hidden feature": a part of the product is called secret, not the product.
+const SECRET_PART = /\b(?:secret|hidden)\b(?:\s+[\w-]+){0,4}\s+(?:settings?|modes?|features?|commands?|shortcuts?|menus?|options?|prompts?|tricks?|codes?)\b/i;
+// "No degree", "no experience or degree required", "without prior experience": not a demand.
+const NO_DEMAND = /\b(?:no|not|without)\b(?:\s+[\w'-]+){0,4}?\s+(?:degrees?|experience|background|qualifications?|requirements?|required)\b(?:\s+(?:is |are )?(?:required|needed|necessary))?/gi;
+const dropNegated = (q) => String(q || '').replace(NO_DEMAND, ' ');
+// The official line must DEMAND it. Hours and time zones stand on every page (office hours, news dates, "part-time or
+// full-time", "Est. 1997"), so they need "must / able / available / commit ..." before them in the same sentence.
+const ASKS = /\b(?:must|have to|has to|need to|required to|expected to|able to|willing to|should)\b[^.?!]{0,30}\b(?:availab\w+|commit|work|overlap)\b|\b(?:you are|you're|be) available\b/i;
+export const demanded = (r) => {
+  const q = String((r && r.quote) || '').replace(/\s+/g, ' '), what = String((r && r.what) || '');
+  const at = q.toLowerCase().indexOf(what.toLowerCase());
+  if (at < 0) return false;
+  const before = q.slice(0, at).split(/[.?!]\s|\s-\s|\s#+\s/).pop();
+  if (/\b(?:no|not|without|never|don'?t|doesn'?t|didn'?t)\b[^.?!]{0,45}$/i.test(before)) return false;
+  if (r.category === 'experience' || r.category === 'restriction') return true;
+  if (/\bmust\b/i.test(what)) return true;
+  return ASKS.test(before) && !/\bpart[- ]time\b/i.test(before.slice(-25) + q.slice(at + what.length, at + what.length + 25));
+};
+// "20+ hands-on activities", "16 GB", "20+ years of experience" are counts. An age has an age word beside it; a bare "18+" is one.
+const AGE_WORD = /\b(?:ages?|aged|adults?|minors?|years? (?:old|of age|or|and)|(?:or|and) (?:older|above|over)|rat(?:ed|ing)|mature)\b/i;
+export const readsAsAge = (m) => {
+  const q = String((m && m.quote) || ''), n = String((m && m.value) || '');
+  return [...q.matchAll(new RegExp('\\b' + n + '\\b', 'g'))].some(({ index: at }) => {
+    const after = q.slice(at + n.length, at + n.length + 40);
+    if (/^\s*\+?\s*(?:years? (?:of )?(?:\w+ )?experience|[kmgt]b\b|%)|^\+\d/i.test(after)) return false;
+    return AGE_WORD.test(q.slice(Math.max(0, at - 30), at) + ' # ' + after) || /\bmust be (?:at least |over )?$/i.test(q.slice(0, at)) && !/^\s+[a-z]+s\b/.test(after) || (n === '18' && /^\s?\+/.test(after));
+  });
+};
+
 export const toolItemVerdict = (reader, f, ctx = {}) => {
   const p = (reader && reader.promises) || {};
+  const said = itemText(reader, ctx);
   const out = [];
   const add = (field, verdict, why) => out.push({ field, verdict, why });
   let checks = 0;
@@ -43,14 +97,17 @@ export const toolItemVerdict = (reader, f, ctx = {}) => {
   if (p.cost && SAYS_FREE.test(p.cost) && cost !== NF) {
     checks++;
     if (cost === 'paid') add('cost', 'MISLEADING', `post says "${p.cost}", but it has no free use`);
+    else if (cost === 'needs_paid_key' && saysPaid(said)) add('cost', 'TRUE', 'free itself; the post says it needs a paid key or account');
     else if (cost === 'needs_paid_key') add('cost', 'PARTIALLY_TRUE', `post says "${p.cost}", but it needs a paid key or account`);
+    else if (cost === 'free_tier' && SAYS_UNLIMITED.test(p.cost) && statesLimit(said)) add('cost', 'TRUE', 'free within the limit the post states');
     else if (cost === 'free_tier' && SAYS_UNLIMITED.test(p.cost)) add('cost', 'HYPE', `post says "${p.cost}", but the free use has limits`);
     // Dec 9 (user): an open-source licence proves the software is free, not that using it costs nothing.
     else add('cost', 'TRUE', cost === 'open_source' ? 'free, open-source software (may still need a paid API key)' : 'free to use' + (cost === 'free_tier' ? ' (normal free tier)' : ''));
   } else if (cost === 'needs_paid_key' || cost === 'paid') {
     // A blocking catch the post does not mention.
     checks++;
-    add('cost', 'PARTIALLY_TRUE', cost === 'paid' ? 'paid product (post does not say)' : 'needs a paid key or account (post does not say)');
+    if (saysPaid(said) || PRICE.test(p.cost || '')) add('cost', 'TRUE', 'the post itself says it costs money');
+    else add('cost', 'PARTIALLY_TRUE', cost === 'paid' ? 'paid product (post does not say)' : 'needs a paid key or account (post does not say)');
   }
 
   // Dec 4 (step 2 part 1): the post promises it free, but its own pages say the promised thing
@@ -76,6 +133,7 @@ export const toolItemVerdict = (reader, f, ctx = {}) => {
   if (heavy === true) {
     checks++;
     if (p.needs && SAYS_LIGHT.test(p.needs)) add('needs', 'HYPE', `post says "${p.needs}", but it needs: ${f.needs.value}`);
+    else if (namesNeed(f.needs.value, said)) add('needs', 'TRUE', `needs ${f.needs.value} (the post says so)`);
     else add('needs', 'PARTIALLY_TRUE', `needs ${f.needs.value} (post does not say)`);
   } else if (heavy === false && p.needs) { checks++; add('needs', 'TRUE', 'requirements fit'); }
 
@@ -87,7 +145,7 @@ export const toolItemVerdict = (reader, f, ctx = {}) => {
     else add('safety', 'PARTIALLY_TRUE', `post says "${p.safety}", but: ${flags.join('; ')}`);
   }
 
-  if (reader && reader.claims_secret) {
+  if (reader && reader.claims_secret && !SECRET_PART.test(said)) {
     const stars = (f.activity && f.activity.stars) || 0;
     if (stars >= 10000 || FAMOUS.test(String(f.name || '').trim())) {
       checks++;
@@ -110,9 +168,10 @@ const postVerdict = (items) => {
 };
 
 export const toolVerdict = (readerCard, filled, ctx = {}) => {
+  const isList = ((readerCard && readerCard.items) || []).length > 1;
   const items = ((readerCard && readerCard.items) || []).map((r, i) => {
     const f = ((filled && filled.items) || [])[i] || {};
-    return { name: f.name || r.name, ...toolItemVerdict(r, f, ctx) };
+    return { name: f.name || r.name, ...toolItemVerdict(r, f, { ...ctx, isList }) };
   });
   return { verdict: postVerdict(items), items };
 };
@@ -245,7 +304,7 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   // Age (section 6: an age limit not said -> PARTIALLY_TRUE; "no age limit" vs 18+ -> opposite).
   const minAge = f.min_age && f.min_age.value;
   const youngPromise = [p.who_can_join, ctx.postText].filter(Boolean).join(' ');
-  if (minAge >= 16) {
+  if (minAge >= 16 && readsAsAge(f.min_age)) {
     if (/no age limit|any age|no age (?:bar|restriction)|school students?|under 18|kids|teenagers?/i.test(youngPromise)) { checks++; add('age', 'MISLEADING', `post says there is no age limit / students can join, but the minimum age is ${minAge}`); }
     else if (p.who_can_join && SAYS_ANYONE.test(p.who_can_join)) { checks++; add('age', 'PARTIALLY_TRUE', `post says "${p.who_can_join}", but the minimum age is ${minAge}`); }
   }
@@ -274,7 +333,7 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   // A blocking requirement the post itself never mentions (speech, caption or screen) -> PARTIALLY_TRUE.
   for (const r of f.requirements || []) {
     const re = ctx.reqCats && ctx.reqCats[r.category];
-    if (re && !re.test(ctx.postText || '')) { checks++; add('requirements', 'PARTIALLY_TRUE', `needs ${r.what} (${r.category}; post does not say)`); }
+    if (re && demanded(r) && !re.test(ctx.postText || '')) { checks++; add('requirements', 'PARTIALLY_TRUE', `needs ${r.what} (${r.category}; post does not say)`); }
   }
 
   const open = f.open_now && f.open_now.value;
@@ -282,7 +341,9 @@ export const oppItemVerdict = (reader, f, ctx = {}) => {
   // words; never the model's value, which guessed "2026" for "until March 7") -> PARTIALLY_TRUE: the post may have
   // been true when made, but the viewer can no longer apply. Skipped when the official page says it is open now.
   const passed = open === 'open' ? null : pastDeadline([f.deadline && f.deadline.quote, p.deadline], ctx.now);
-  if (passed) { checks++; add('deadline', 'PARTIALLY_TRUE', `the deadline (${passed}) has passed - applications are likely closed`); }
+  // The post speaks of a later round ("2027 dates not out"): last round's closed date says nothing about it.
+  const year = (x) => Math.max(0, ...(String(x || '').match(/\b20\d\d\b/g) || []).map(Number));
+  if (passed && year(p.deadline) <= year(passed)) { checks++; add('deadline', 'PARTIALLY_TRUE', `the deadline (${passed}) has passed - applications are likely closed`); }
   // Closed is the opposite for a post about THIS opportunity; in a list it is one platform off (rubric).
   if (open === 'closed') { checks++; add('open_now', ctx.isList ? 'PARTIALLY_TRUE' : 'MISLEADING', ctx.isList ? 'not accepting applications right now' : 'the program is closed'); }
   else if (open === 'waitlist') { checks++; add('open_now', 'PARTIALLY_TRUE', 'waitlist only'); }
