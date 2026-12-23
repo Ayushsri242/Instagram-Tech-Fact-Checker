@@ -6,7 +6,7 @@
 // from those same sources; every answer carries a quote that code checks.
 // Bad news (paid, needs a paid key, heavy needs) is asked a second time in a
 // different way; if the two answers disagree the field is not_found.
-import { githubLookup, githubSearch, hfLookup, readPage } from './verifiers';
+import { githubLookup, githubSearch, hfLookup, hfById, readPage } from './verifiers';
 import { backsValue } from './valueEvidence';
 
 const NF = 'not_found';
@@ -189,6 +189,82 @@ export const brandOk = (dom, name, extraGeneric = new Set()) => {
   return words.some((w) => hk.includes(w)) || hk.includes(key(name));
 };
 
+// The item's page from what the main check already read (Dec 23, 158 saved tool reels, trace/pg_*.py). The card used
+// to search on its own with less, so it missed pages the main check had, or took a same-name repo of someone else.
+//  1. REUSE: a fetched GitHub / Hugging Face page whose name is the item's name AND whose owner the post names.
+//     Fills a missing link; replaces only a repo the post does not back. The owner check is what keeps re-uploads
+//     and look-alikes out (without it 14 reels change, several to the wrong page; with it 7, all right).
+//  2. LICENCE of a product with its own site: from the main check's repo, only when repo and site link each other.
+//     The site stays the official link.
+//  3. LOOK-ALIKE: the post names the owner and a name search finds the same name under another owner -> not used,
+//     unless the main check read that repo too (the reader's owner is sometimes a guess: Xiaomi / XiaomiMiMo).
+const editDistance = (a, b) => {
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+};
+export const sameOwner = (a, b) => {
+  const x = key(a), y = key(b);
+  return x === y || (Math.min(x.length, y.length) >= 6 && (x.includes(y) || y.includes(x) || editDistance(x, y) <= 2));
+};
+export const repoMatchesName = (repo, name) => Boolean(key(repo) && key(name) && (key(repo).includes(key(name)) || key(name).includes(key(repo))));
+// An owner the post itself names. The item's own name does not count ("obscura/obscura" for Obscura is a guess).
+export const namedOwner = (owner, name, postKey) => { const o = key(owner); return o.length >= 4 && !key(name).includes(o) && String(postKey || '').includes(o); };
+// The subject repo and the site the post printed belong together: one of them links the other.
+export const repoLinksSite = (gh, siteHost, siteText) => {
+  const root = String(siteHost || '').toLowerCase().replace(/^www\./, '').split('.').slice(-2).join('.');
+  const d = (gh && gh.data) || {};
+  if (!root || !d.full_name) return false;
+  return host(d.homepage).toLowerCase().endsWith(root) || String(gh.readme || '').toLowerCase().includes(root)
+    || String(siteText || '').toLowerCase().includes('github.com/' + String(d.full_name).toLowerCase());
+};
+// 2 = the repo is the item's name (a maker word in front may be missing: "IBM Granite Guardian"), 1 = only a number
+// differs ("OCRia Nano One" / OCRia-nano), 0 = another name.
+const NUMBER_WORD = /^(?:v?\d+|one|two|three|four|five)$/;
+export const nameFit = (repo, name) => {
+  const r = key(repo);
+  const rest = key(String(name || '').trim().split(/\s+/).slice(1).join(''));
+  const names = [key(name), ...(rest.length >= 6 ? [rest] : [])];
+  if (!r) return 0;
+  if (names.includes(r)) return 2;
+  return names.some((n) => { const [a, b] = n.length < r.length ? [n, r] : [r, n]; return a.length >= 6 && b.startsWith(a) && NUMBER_WORD.test(b.slice(a.length)); }) ? 1 : 0;
+};
+// Screen text mixes up 1/l/i and 0/o ("tt-ali" for tt-a1i).
+const ocrKey = (s) => key(s).replace(/[1i]/g, 'l').replace(/0/g, 'o');
+const HOST_PAGE = /^https?:\/\/(?:www\.)?(github\.com|huggingface\.co)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i;
+const codePage = (r) => {
+  const m = String((r && r.url) || '').match(HOST_PAGE);
+  if (!m || /NOT FOUND/.test(String((r && r.title) || '')) || /^(?:models|datasets|spaces|papers|search|blog|docs|orgs|topics|collections|stars)$/i.test(m[2])) return null;
+  return { kind: /github/i.test(m[1]) ? 'gh' : 'hf', owner: m[2], repo: m[3].replace(/\.git$/i, ''), slug: m[2] + '/' + m[3].replace(/\.git$/i, '') };
+};
+// Pages the main check fetched that are this item's own, best first: [{ kind: 'gh' | 'hf', slug, fit }].
+export const fetchedSlugs = (rows, name, postKey, readerSlug = '') => {
+  const out = [];
+  const readerOwner = SLUG.test(String(readerSlug || '')) ? String(readerSlug).split('/')[0] : '';
+  for (const r of rows || []) {
+    const p = codePage(r);
+    const fit = p ? nameFit(p.repo, name) : 0;
+    if (!fit) continue;
+    const o = key(p.owner);
+    if (o.length < 4 || o === key(name)) continue;
+    if (!String(postKey || '').includes(o) && !(key(readerOwner).length >= 4 && ocrKey(readerOwner) === ocrKey(o))) continue;
+    if (!out.some((x) => x.kind === p.kind && x.slug.toLowerCase() === p.slug.toLowerCase())) out.push({ kind: p.kind, slug: p.slug, fit });
+  }
+  return out.sort((a, b) => b.fit - a.fit || (a.kind === b.kind ? 0 : a.kind === 'gh' ? -1 : 1));
+};
+// A repo the post does not back: its address is not printed, and it has another name or an owner the post never names.
+export const unbackedRepo = (slug, name, postText, postKey) => {
+  const [owner, repo] = String(slug || '').split('/');
+  if (String(postText || '').toLowerCase().includes(String(slug).toLowerCase())) return false;
+  const named = nameFit(repo, name) || repoMatchesName(repo, name) || key(owner + repo).includes(key(name));
+  return !named || !String(postKey || '').includes(key(owner));
+};
+
 // ---- link + code fields --------------------------------------------------------
 const resolveItem = async (item, ctx) => {
   const out = { name: item.name, official_link: NF, alive: NF, maker: NF, license: NF, activity: null, what_it_does: NF, safety: [] };
@@ -220,7 +296,13 @@ const resolveItem = async (item, ctx) => {
     const repo = s.split('/')[1];
     if (key(repo) && (key(repo).includes(key(item.name)) || key(item.name).includes(key(repo))) && !tries.includes(s)) tries.push(s);
   }
-  for (const slug of tries) { gh = await githubLookup(slug); if (gh) break; }
+  let via = '';
+  for (const slug of tries) { gh = await githubLookup(slug); if (gh) { via = slug; break; } }
+  // Rule 3: the owner the post names (the reader's slug owner, found in the post text; "yourorg" is a placeholder).
+  const readerOwner = item.github_repo && SLUG.test(item.github_repo) ? item.github_repo.split('/')[0] : '';
+  const wantOwner = readerOwner && !/^your|^(?:owner|user|username|org)$/i.test(readerOwner) && namedOwner(readerOwner, item.name, ctx.postKey) ? readerOwner : '';
+  const readByMain = (full) => (ctx.fetched || []).some((r) => { const p = codePage(r); return p && p.kind === 'gh' && p.slug.toLowerCase() === String(full).toLowerCase(); });
+  const ownerOk = (full) => { const ok = !wantOwner || sameOwner(String(full).split('/')[0], wantOwner) || readByMain(full); if (!ok) out.lookalike_rejected = String(full); return ok; };
   // A repo found by NAME (not printed) must be one people use: a post promoting a tool means the
   // popular one, not a same-name tutorial or class project (Dec 1 fresh: InfinityFree hosting became
   // a personal setup-notes repo, BulkOpen and Fireliker got 0-8 star repos; real tools had 5,000+).
@@ -232,7 +314,7 @@ const resolveItem = async (item, ctx) => {
   // NVIDIA/auto-ontology through owner + name.
   if (!gh && !itemHost && ctx.githubPost && key(item.name).length >= 4 && !/huggingface/i.test(String(item.domain || ''))) {
     const hit = (await githubSearch(item.name)).find((r) => key(r.name) === key(item.name) || key(r.full_name) === key(item.name));
-    if (hit) gh = popular(await githubLookup(hit.full_name));
+    if (hit && ownerOk(hit.full_name)) gh = popular(await githubLookup(hit.full_name));
   }
   // Fixed search when the reader gave no link: "<name> github" on GitHub posts, else "<name> official site".
   // A result counts only if every word of the name is in its title or address.
@@ -245,7 +327,12 @@ const resolveItem = async (item, ctx) => {
   const descriptive = norm(item.name).split(' ').every((w) => DESC_WORDS.has(w) || /^\d+$/.test(w));
   const creator = key((String(ctx.postText || '').match(/^\W*([A-Za-z0-9_.]{3,30})\s/) || [])[1]);
   const isCreator = creator && key(item.name) === creator;
-  if (isCreator) return { out, sources: [] };
+  if (isCreator) {
+    // The post may simply start with the tool's name ("Archify is a free ..."): no name search, but a page of an owner
+    // the post names (rule 1 below) still counts.
+    if (!fetchedSlugs(ctx.fetched, item.name, ctx.postKey, item.github_repo).length) return { out, sources: [] };
+    gh = null; hf = null; itemHost = ''; item.deadSite = true;
+  }
   // A rejected repo means the product is probably a website: the second search asks for its site.
   for (const suffix of ctx.githubPost ? [' github', ' official site'] : [' official site']) {
     if (gh || hf || itemHost || searchedSite || item.deadSite || item.name_unverified || descriptive || !ctx.search || ctx.searches >= ctx.maxSearches) break;
@@ -260,7 +347,7 @@ const resolveItem = async (item, ctx) => {
     });
     if (hitRow) {
       const m = String(hitRow.url).match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/);
-      if (m) gh = popular(await githubLookup(m[1]));
+      if (m) { if (ownerOk(m[1])) gh = popular(await githubLookup(m[1])); }
       else searchedSite = host(hitRow.url);
     }
   }
@@ -271,6 +358,31 @@ const resolveItem = async (item, ctx) => {
     if (f) { searchedSite = f.host; out.identified_from_screen = f.hits.slice(0, 4); }
   }
   let siteText = '';
+  const dom = itemHost || searchedSite;
+  if (!gh && !hf && dom && dom.includes('.')) {
+    siteText = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
+    // A name-search hit must carry the brand and be on topic (Dec 1 backlog: "Shed" -> tryshed.com,
+    // a weight-loss clinic, for "Talk to your agents from your phone"). Screen-clue hits already
+    // matched 3+ exact phrases, so only the name-search ones are checked.
+    if (dom === searchedSite && !out.identified_from_screen && siteText
+      && !(brandOk(dom, item.name) ? guessedOk(dom, siteText, item, '') : nameOnPage(siteText, item.name))) siteText = '';
+    if (/Target URL returned error \d+/i.test(siteText)) siteText = '';
+  }
+  // Rule 1: the page the main check already read. Never instead of a site the post printed.
+  const known = fetchedSlugs(ctx.fetched, item.name, ctx.postKey, item.github_repo);
+  const shown = gh ? gh.data.full_name : hf ? String((hf.info && hf.info.id) || '') : '';
+  const open = shown ? [shown, via].filter(Boolean).every((s) => unbackedRepo(s, item.name, ctx.postText, ctx.postKey)) : !siteText || (!itemHost && Boolean(out.lookalike_rejected));
+  for (const f of open ? known.filter((k) => !shown || k.fit === 2).slice(0, 2) : []) {
+    if (shown && key(f.slug.split('/')[0]) === key(shown.split('/')[0])) break;
+    const g = f.kind === 'gh' ? await githubLookup(f.slug) : null;
+    const h = f.kind === 'hf' ? await hfById(f.slug) : null;
+    if (!g && !h) continue;
+    if (g && g.data.full_name === shown) break;
+    gh = g; hf = h; siteText = '';
+    out.link_from = 'main flow';
+    if (shown) out.link_replaced = shown;
+    break;
+  }
   if (gh) {
     const d = gh.data;
     out.official_link = d.html_url;
@@ -290,21 +402,30 @@ const resolveItem = async (item, ctx) => {
     const lic = (i.cardData && i.cardData.license) || ((i.tags || []).find((t) => /^license:/.test(t)) || '').replace('license:', '');
     out.license = lic ? (/^apache-2\.0$/i.test(lic) ? 'Apache-2.0' : /^mit$/i.test(lic) ? 'MIT' : /openrail|cc-by-nc|non-commercial|llama|gemma/i.test(lic) ? 'source_available' : lic) : 'none';
     out.activity = { likes: i.likes, downloads: i.downloads, last_push: String(i.lastModified || '').slice(0, 10), last_release: null };
-  } else {
-    const dom = itemHost || searchedSite;
-    if (dom && dom.includes('.')) {
-      siteText = ctx.home && ctx.home.dom === dom ? ctx.home.text : await readPage('https://' + dom, 6000);
-      // A name-search hit must carry the brand and be on topic (Dec 1 backlog: "Shed" -> tryshed.com,
-      // a weight-loss clinic, for "Talk to your agents from your phone"). Screen-clue hits already
-      // matched 3+ exact phrases, so only the name-search ones are checked.
-      if (dom === searchedSite && !out.identified_from_screen && siteText
-        && !(brandOk(dom, item.name) ? guessedOk(dom, siteText, item, '') : nameOnPage(siteText, item.name))) siteText = '';
-      if (siteText && !/Target URL returned error \d+/i.test(siteText)) {
-        out.official_link = 'https://' + dom + '/';
-        out.alive = 'live';
-        const title = (siteText.match(/^Title:\s*(.{3,120}?)\s+URL Source:/) || [])[1];
-        if (title) out.what_it_does = { value: title, source: out.official_link };
-      } else siteText = '';
+  } else if (siteText) {
+    out.official_link = 'https://' + dom + '/';
+    out.alive = 'live';
+    const title = (siteText.match(/^Title:\s*(.{3,120}?)\s+URL Source:/) || [])[1];
+    if (title) out.what_it_does = { value: title, source: out.official_link };
+  }
+  // Rule 2: the site's own repo answers the licence the post promises.
+  let siteRepo = null;
+  if (siteText && item.promises && item.promises.license) {
+    const flow = ctx.subjectSlug && SLUG.test(ctx.subjectSlug) && repoMatchesName(ctx.subjectSlug.split('/')[1], item.name) ? [ctx.subjectSlug] : [];
+    const cands = [...known.filter((f) => f.kind === 'gh').map((f) => f.slug), ...flow].filter((x, i, a) => a.findIndex((y) => y.toLowerCase() === x.toLowerCase()) === i);
+    for (const slug of cands.slice(0, 2)) {
+      const g = await githubLookup(slug);
+      if (!g || !repoLinksSite(g, host(out.official_link), siteText)) continue;
+      const d = g.data;
+      const lic = d.license && d.license.spdx_id;
+      out.license = !d.license ? 'none' : lic === 'NOASSERTION' ? licenseFromText(g.licenseText) : lic;
+      out.maker = (d.owner && d.owner.login) || out.maker;
+      out.activity = { stars: d.stargazers_count, last_push: String(d.pushed_at || '').slice(0, 10),
+        last_release: g.release ? `${g.release.tag_name} (${String(g.release.published_at || '').slice(0, 10)})` : null };
+      out.repo = d.html_url;
+      out.link_from = 'main flow';
+      siteRepo = g;
+      break;
     }
   }
   // Sources the model may read, all the item's own.
@@ -321,6 +442,11 @@ const resolveItem = async (item, ctx) => {
   if (hf) {
     sources.push({ url: out.official_link, text: `Hugging Face facts: license ${out.license}` });
     if (hf.readme) sources.push({ url: out.official_link + '#readme', text: hf.readme.replace(/\s+/g, ' ') });
+  }
+  if (siteRepo) {
+    const d = siteRepo.data;
+    sources.push({ url: d.html_url, text: `GitHub facts: license ${out.license}; ${d.description || ''}` });
+    if (siteRepo.readme) sources.push({ url: d.html_url + '#readme', text: siteRepo.readme.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') });
   }
   if (siteText) {
     sources.push({ url: out.official_link, text: siteText });
@@ -392,11 +518,11 @@ const checkQuote = (item, quote, re, all = false) => {
   return src.url;
 };
 
-export const fillToolCard = async (card, { ask, search, printedRepos = [], postText = '' } = {}) => {
+export const fillToolCard = async (card, { ask, search, printedRepos = [], postText = '', fetched = [], subjectSlug = '' } = {}) => {
   const items = (card && card.items) || [];
   const githubPost = /github|open[- ]?source|repo\b/i.test(postText) || printedRepos.length > 0;
   const resolved = [];
-  const ctx = { printedRepos, githubPost, search, searches: 0, postText, ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(3, items.length * 2), featureSearches: 0, items: items.length };
+  const ctx = { printedRepos, githubPost, search, searches: 0, postText, fetched, subjectSlug, postKey: String(postText || '').toLowerCase().replace(/[^a-z0-9]/g, ''), ocr: postText, itemNames: items.map((x) => x.name), maxSearches: Math.max(3, items.length * 2), featureSearches: 0, items: items.length };
   for (const it of items) resolved.push(await resolveItem(it, ctx));
   const stats = { calls: 0 };
   const withText = resolved.filter((r) => r.sources.length);
@@ -518,7 +644,7 @@ export const fillToolCard = async (card, { ask, search, printedRepos = [], postT
   // API key or a strong computer (grounding audit: 9/9 licence-based "free" values were graded unproven).
   for (const r of resolved) {
     if (r.out.cost.value === NF && !r.out.cost.disagreed && OSI.test(String(r.out.license))) {
-      r.out.cost = { value: 'open_source', detail: `free, open-source software (${r.out.license}); running it may need a paid API key or your own model - not found which`, source: r.out.official_link, quote: 'license ' + r.out.license, basis: 'license' };
+      r.out.cost = { value: 'open_source', detail: `free, open-source software (${r.out.license}); running it may need a paid API key or your own model - not found which`, source: r.out.repo || r.out.official_link, quote: 'license ' + r.out.license, basis: 'license' };
     }
   }
   stats.searches = ctx.searches;

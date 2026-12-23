@@ -934,7 +934,7 @@ let cardFlow = true;
 export const setCardFlow = (on) => { cardFlow = Boolean(on); };
 const CARD_TOOL_TYPES = new Set(['tool', 'tool_list', 'workflow']);
 const CARD_EARNING_TYPES = new Set(['gig', 'gig_list', 'opportunity', 'income_claim']);
-const runCardFlow = async (apiKey, card, transcript, ocrText, fetched = [], author = '') => {
+const runCardFlow = async (apiKey, card, transcript, ocrText, fetched = [], author = '', subjectSlug = '') => {
   if (!cardFlow || !card || !(CARD_TOOL_TYPES.has(card.type) || CARD_EARNING_TYPES.has(card.type))) return null;
   const t0 = Date.now();
   const earning = CARD_EARNING_TYPES.has(card.type);
@@ -946,7 +946,8 @@ const runCardFlow = async (apiKey, card, transcript, ocrText, fetched = [], auth
     delete modelsUsed.card;
     let filled = earning
       ? await fillOppCard(card, { ask, search, postText, fetched, author })
-      : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText });
+      // Dec 14 (Sheet14 FIND fix): the tool card also gets the main flow's fetched rows and verified subject repo.
+      : await fillToolCard(card, { ask, search, printedRepos: printedGithubSlugs(ocrText), postText, fetched, subjectSlug });
     // Backup model answered: money cards keep only what code read itself.
     if (earning && /qwen/i.test(modelsUsed.card || '')) filled = keepCodeFieldsOnly(filled);
     const v = earning ? oppVerdict(card, filled, { parsePay: parseOppPay, payInUnit, postText, reqCats: REQ_CATS }) : toolVerdict(card, filled, { postText });
@@ -3922,7 +3923,7 @@ export const analyzeReelApi = async (url) => {
   const verdictRaw = report.verdict;
   // Check the offer before normalizing the old result so both paths can use its exact listing.
   // Dec 12 (O1 b): every row the search steps fetched, so the card can find the program's own page.
-  let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText, evidence, media.author);
+  let cardResult = await runCardFlow(apiKey, claimsData.card, transcript, ocrText, evidence, media.author, subject.slug || '');
   // Dec 8 (fix B): limit lines from the card's own pages (the product site read in full, READMEs of
   // list items) feed only the catch question below; the full pages are not kept in the result.
   const cardLimitRows = [];

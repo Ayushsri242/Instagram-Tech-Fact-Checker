@@ -296,10 +296,21 @@ export const hfLookup = async (name) => {
     const { data } = await axios.get('https://huggingface.co/api/models', { params: { search: String(name).trim(), limit: 10, sort: 'downloads', direction: -1 }, timeout: TIMEOUT });
     const hit = (Array.isArray(data) ? data : []).find((m) => String(m.id || '').split('/').pop().toLowerCase().replace(/[^a-z0-9]/g, '') === k);
     if (!hit) return null;
+    return await hfById(hit.id, hit);
+  } catch (e) {
+    return null;
+  }
+};
+// Dec 14: a Hugging Face model by its exact id (owner/model), for a page the main flow already fetched.
+export const hfById = async (id, fallback = null) => {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(id || ''))) return null;
+  try {
     const [info, readme] = await Promise.all([
-      axios.get(`https://huggingface.co/api/models/${hit.id}`, { timeout: TIMEOUT }).then((r) => r.data).catch(() => hit),
-      axios.get(`https://huggingface.co/${hit.id}/raw/main/README.md`, { timeout: TIMEOUT, responseType: 'text' }).then((r) => String(r.data || '')).catch(() => ''),
+      axios.get(`https://huggingface.co/api/models/${id}`, { timeout: TIMEOUT }).then((r) => r.data).catch(() => fallback),
+      axios.get(`https://huggingface.co/${id}/raw/main/README.md`, { timeout: TIMEOUT, responseType: 'text' }).then((r) => String(r.data || '')).catch(() => ''),
     ]);
+    // No model facts (the lookup failed): not found, never an empty model with "no license".
+    if (!info || !info.id) return null;
     return { info, readme };
   } catch (e) {
     return null;
